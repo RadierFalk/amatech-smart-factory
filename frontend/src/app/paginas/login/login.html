@@ -39,11 +39,18 @@
 
     @if (personas.length) {
       <div class="demo">
-        <div class="demo-titulo">Demonstração: entrar como</div>
+        <button type="button" class="demo-tour-btn" [disabled]="enviando()" (click)="iniciarDemoAnimada()">
+          <span class="demo-tour-tag">MODO GUIADO · 12 ATOS · 11 PERSONAS</span>
+          <strong>▶ Iniciar Demonstração Animada: 1 Dia na Fábrica</strong>
+          <span>Executa o fluxo completo (CTB, OP, Kitting, FAI/TPM, FCT, Try-out, Reparo, MRB, 8D e OEE) trocando de persona automaticamente.</span>
+        </button>
+
+        <div class="demo-titulo">Ou entrar diretamente como</div>
         <div class="demo-grade">
           @for (p of personas; track p.matricula) {
-            <button type="button" class="demo-btn" [disabled]="enviando()" (click)="entrarComo(p.matricula)">
-              <span>{{ p.rotulo }}</span>
+            <button type="button" class="demo-btn" [disabled]="enviando()" (click)="entrarComo(p.matricula)" [title]="p.descricao">
+              <span class="demo-sigla">{{ p.sigla }}</span>
+              <span class="demo-rotulo">{{ p.rotulo }}</span>
               <span class="codigo">{{ p.matricula }}</span>
             </button>
           }

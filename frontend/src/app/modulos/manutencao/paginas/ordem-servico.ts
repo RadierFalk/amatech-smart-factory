@@ -75,7 +75,39 @@ export class OrdemServico implements OnInit {
   protected readonly podeMexerEmPecas = computed(() => this.podeEditar() && !!this.permissoes()?.atender);
   protected readonly podeCancelar = computed(() => {
     const s = this.os()?.status_chamado;
-    return (s === 'ABERTO' || s === 'EM_ANDAMENTO') && !!this.permissoes()?.cancelar;
+    return (s === 'ABERTO' || s === 'EM_ANDAMENTO' || s === 'AGUARDANDO_PECA') && !!this.permissoes()?.cancelar;
+  });
+
+  /** Fase 4: pausar/retomar peça MRO */
+  protected readonly podePausarPeca = computed(() => this.os()?.status_chamado === 'EM_ANDAMENTO' && this.podeMexerEmPecas());
+  protected readonly podeRetomarPeca = computed(() => {
+    const os = this.os();
+    const p = this.permissoes();
+    if (!os || !p || os.status_chamado !== 'AGUARDANDO_PECA') return false;
+    const souResponsavel = os.tecnico_id === this.auth.usuario()?.id;
+    return p.concluir_qualquer || (p.atender && souResponsavel);
+  });
+
+  /** Fase 4: Try-out pós-reparo (Operação e Qualidade) */
+  protected readonly podeValidarOperacao = computed(() => {
+    const os = this.os();
+    const perf = this.auth.usuario()?.perfil;
+    return (
+      os?.status_chamado === 'AGUARDANDO_LIBERACAO' &&
+      !os.liberado_operacao_em &&
+      !!perf &&
+      ['Operador de Produção', 'Líder de Produção', 'Supervisor / Gestor', 'Administrador'].includes(perf)
+    );
+  });
+  protected readonly podeValidarQualidade = computed(() => {
+    const os = this.os();
+    const perf = this.auth.usuario()?.perfil;
+    return (
+      os?.status_chamado === 'AGUARDANDO_LIBERACAO' &&
+      !os.liberado_qualidade_em &&
+      !!perf &&
+      ['Inspetor de Qualidade', 'Supervisor / Gestor', 'Administrador'].includes(perf)
+    );
   });
 
   protected readonly formLaudo = this.fb.group({
@@ -90,6 +122,8 @@ export class OrdemServico implements OnInit {
   protected readonly formCancelar = this.fb.group({
     motivo: ['', [Validators.required, Validators.minLength(5), Validators.maxLength(500)]],
   });
+  protected readonly obsPausa = signal('');
+  protected readonly obsTryout = signal('');
 
   async ngOnInit(): Promise<void> {
     try {
@@ -152,6 +186,47 @@ export class OrdemServico implements OnInit {
       this.mnt.cancelar(this.os()!.id, this.formCancelar.getRawValue().motivo),
       'OS cancelada. A máquina voltou a funcionar.',
       async () => this.cancelando.set(false),
+    );
+  }
+
+  protected pausarPeca(): Promise<void> {
+    return this.executar(
+      this.mnt.aguardarPeca(this.os()!.id, this.obsPausa()),
+      'OS pausada em AGUARDANDO_PECA (sem contabilizar no MTTR de execução).',
+    );
+  }
+
+  protected retomar(): Promise<void> {
+    return this.executar(this.mnt.retomarAtendimento(this.os()!.id), 'Atendimento técnico retomado.');
+  }
+
+  protected concluirTecnico(): Promise<void> {
+    if (this.formLaudo.invalid) {
+      this.formLaudo.markAllAsTouched();
+      this.erro.set('Para concluir, preencha o diagnóstico técnico e a causa raiz (RN04).');
+      return Promise.resolve();
+    }
+    return this.executar(
+      this.mnt.concluirTecnico(this.os()!.id, this.formLaudo.getRawValue()),
+      'Reparo técnico finalizado. Máquina enviada para Try-out Operação + Qualidade.',
+    );
+  }
+
+  protected validarTryout(perfil: 'OPERACAO' | 'QUALIDADE', aprovado: boolean): Promise<void> {
+    return this.executar(
+      this.mnt.validarLiberacao(this.os()!.id, {
+        perfil_validacao: perfil,
+        aprovado,
+        observacao: this.obsTryout() || null,
+      }),
+      aprovado ? `Liberação (${perfil}) registrada.` : 'Try-out reprovado: OS retornou ao técnico.',
+    );
+  }
+
+  protected alternarChecklist(itemId: number, marcado: boolean): Promise<void> {
+    return this.executar(
+      this.mnt.marcarChecklist(this.os()!.id, itemId, marcado),
+      'Checklist da preventiva atualizado.',
     );
   }
 

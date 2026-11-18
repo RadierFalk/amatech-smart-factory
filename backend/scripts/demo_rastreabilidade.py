@@ -50,8 +50,35 @@ FALHAS = [("Teclas do teclado não respondem no teste funcional", "Falha no tecl
           ("Wi-Fi não conecta durante o teste", "Falha no módulo Wi-Fi"),
           ("Bateria não carrega acima de 80%", "Bateria fora de especificação")]
 
-_FLUXO = ["Em Fila", "Em Montagem", "Em Teste", "Aprovado", "Embalagem", "Expedição"]
-_RETRABALHO = ["Em Fila", "Em Montagem", "Em Teste", "Reprovado", "Em Montagem", "Em Teste", "Aprovado", "Embalagem", "Expedição"]
+_FLUXO = [
+    "Em Fila (Kitting)",
+    "SMT",
+    "Inserção Manual (PTH)",
+    "Teste Elétrico (ICT)",
+    "Montagem Final",
+    "Instalação de Software",
+    "Teste Funcional (FCT)",
+    "Burn-in",
+    "Inspeção de Qualidade (OQC)",
+    "Embalagem",
+    "Expedição",
+]
+_RETRABALHO = [
+    "Em Fila (Kitting)",
+    "SMT",
+    "Inserção Manual (PTH)",
+    "Teste Elétrico (ICT)",
+    "Reprovado (Triagem)",
+    "Em Diagnóstico e Reparo",
+    "Aguardando Reteste",
+    "Montagem Final",
+    "Instalação de Software",
+    "Teste Funcional (FCT)",
+    "Burn-in",
+    "Inspeção de Qualidade (OQC)",
+    "Embalagem",
+    "Expedição",
+]
 
 
 def _caminho(i: int) -> list[str]:
@@ -61,10 +88,13 @@ def _caminho(i: int) -> list[str]:
     if i <= 10:
         return _FLUXO
     if i <= 16:
-        return _FLUXO[: (5, 5, 4, 4, 3, 3)[i - 11]]
+        return _FLUXO[: (9, 8, 7, 6, 5, 4)[i - 11]]
     if i <= 22:
         return _FLUXO[:2]
-    return {23: ["Em Fila", "Em Montagem", "Parado"], 24: ["Em Fila", "Em Montagem", "Em Teste", "Reprovado"]}.get(i, ["Em Fila"])
+    return {
+        23: ["Em Fila (Kitting)", "SMT", "Parado"],
+        24: ["Em Fila (Kitting)", "SMT", "Inserção Manual (PTH)", "Reprovado (Triagem)"],
+    }.get(i, ["Em Fila (Kitting)"])
 
 
 def popular(sessao: Session, pessoas: dict[str, Usuario]) -> list[str]:
@@ -104,18 +134,18 @@ def popular(sessao: Session, pessoas: dict[str, Usuario]) -> list[str]:
         sessao.flush()
         momento = inicio
         for nome in caminho:
-            if nome != "Em Fila":
+            if nome != "Em Fila (Kitting)":
                 momento = min(momento + timedelta(minutes=rnd.randint(25, 90)), agora - timedelta(minutes=1))
-            quem = inspetor if nome in ("Em Teste", "Aprovado", "Reprovado") else resp
-            origem = "MAQUINA/IOT" if nome == "Em Teste" and i % 3 == 0 else "MANUAL"
+            quem = inspetor if nome in ("Teste Elétrico (ICT)", "Teste Funcional (FCT)", "Burn-in", "Inspeção de Qualidade (OQC)", "Reprovado (Triagem)") else resp
+            origem = "MAQUINA/IOT" if nome in ("Teste Elétrico (ICT)", "Teste Funcional (FCT)") and i % 3 == 0 else "MANUAL"
             sessao.add(Passagem(producao_id=p.id, etapa_id=etapa[nome].id, usuario_id=quem.id, responsavel_id=quem.id,
                                 registrada_em=momento, origem=origem))
-            if nome == "Reprovado":
+            if nome == "Reprovado (Triagem)":
                 falha, motivo = FALHAS[(i + len(caminho)) % len(FALHAS)]
                 sessao.add(NaoConformidade(producao_id=p.id, usuario_id=inspetor.id, descricao_falha=falha,
                                            motivo_reprovacao=motivo, registrada_em=momento))
         p.atualizada_em = momento
-        p.responsavel_id = (inspetor if caminho[-1] in ("Em Teste", "Aprovado", "Reprovado") else resp).id
+        p.responsavel_id = (inspetor if caminho[-1] in ("Teste Elétrico (ICT)", "Teste Funcional (FCT)", "Burn-in", "Inspeção de Qualidade (OQC)", "Reprovado (Triagem)") else resp).id
 
         # Materiais: as 25 primeiras pedem a lista do modelo; 17 a 22 ficam com baixa parcial (pendências).
         if i > 25:

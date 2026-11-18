@@ -29,6 +29,11 @@ export const ROTAS_MANUTENCAO: Routes = [
         loadComponent: () => import('./paginas/painel').then((m) => m.Painel),
       },
       {
+        path: 'equipamentos',
+        pathMatch: 'full',
+        redirectTo: 'painel',
+      },
+      {
         path: 'abrir',
         title: 'Abrir chamado · MNT',
         canMatch: [exigir('abrir_chamado')],
@@ -59,8 +64,7 @@ export const ROTAS_MANUTENCAO: Routes = [
       },
       {
         path: 'preventivas',
-        title: 'Preventivas · MNT',
-        canMatch: [exigir('atender')],
+        title: 'Preventivas e TPM · MNT',
         loadComponent: () => import('./paginas/preventivas').then((m) => m.Preventivas),
       },
       {

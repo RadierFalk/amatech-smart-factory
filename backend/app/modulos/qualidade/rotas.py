@@ -19,36 +19,56 @@ from fastapi import APIRouter, Depends, Query, status
 
 from app.core.deps import SessaoDep, UsuarioAtual, exigir_modulo, exigir_perfis
 from app.core.rbac import Modulo, Perfil
-from app.modulos.qualidade import indicadores, servico
+from app.modulos.qualidade import indicadores, reparo, servico
 from app.modulos.qualidade.constantes import (
     ROTULOS_CLASSIFICACAO,
     ROTULOS_SITUACAO,
     ROTULOS_STATUS,
     Classificacao,
+    DisposicaoOcorrencia,
     SituacaoProduto,
     StatusOcorrencia,
 )
 from app.modulos.qualidade.esquemas import (
+    Acao5W2HCriarEntrada,
+    Acao5W2HStatusEntrada,
     AvisoSaida,
+    ConcluirReparoEntrada,
+    DecidirMRBEntrada,
+    DecisaoMRBSaida,
     ItemAlterar,
     ItemCriar,
     ItemSaida,
+    LaudoReparoSaida,
     MaquinaSaida,
     NotebookSaida,
     OcorrenciaEntrada,
     OcorrenciaRegistrar,
     OcorrenciaSaida,
+    OcorrenciaStatusEntrada,
     OpcoesSaida,
+    PainelMRBSaida,
+    PainelReparoSaida,
     PermissoesQld,
+    PlanoAcaoCriarEntrada,
+    PlanoAcaoSaida,
     ProdutoSaida,
     RegistroSaida,
+    RetesteEntrada,
+    SolicitacaoReparoSaida,
+    SolicitarComponenteReparoEntrada,
+    VerificarEficaciaEntrada,
 )
 from app.modulos.qualidade.modelos import Ocorrencia
 
 P = Perfil
-REGISTRAR = (P.OPERADOR, P.INSPETOR, P.SUPERVISOR, P.ADMINISTRADOR)
+REGISTRAR = (P.INSPETOR, P.LIDER, P.ENGENHEIRO, P.SUPERVISOR, P.ADMINISTRADOR)
 OCULTAR = (P.INSPETOR, P.SUPERVISOR, P.ADMINISTRADOR)
 CADASTROS = (P.SUPERVISOR, P.ADMINISTRADOR)
+REPARO_BENCH = (P.REPARADOR, P.ENGENHEIRO, P.LIDER, P.SUPERVISOR, P.ADMINISTRADOR)
+RETESTE_QLD = (P.INSPETOR, P.LIDER, P.ENGENHEIRO, P.SUPERVISOR, P.ADMINISTRADOR)
+MRB_DECIDIR = (P.ENGENHEIRO, P.SUPERVISOR, P.ADMINISTRADOR)
+PLANO_8D = (P.ENGENHEIRO, P.INSPETOR, P.LIDER, P.SUPERVISOR, P.ADMINISTRADOR)
 
 
 def _pode(*perfis: Perfil):
@@ -174,6 +194,16 @@ def editar_ocorrencia(ocorrencia_id: int, dados: OcorrenciaEntrada, sessao: Sess
     return _saida(sessao, [servico.editar(sessao, ocorrencia_id, dados.dados())])[0]
 
 
+@rotas.patch("/ocorrencias/{ocorrencia_id}/status", response_model=OcorrenciaSaida, dependencies=[_pode(*RETESTE_QLD)])
+def atualizar_status_ocorrencia(ocorrencia_id: int, dados: OcorrenciaStatusEntrada, sessao: SessaoDep):
+    oc = servico.obter(sessao, ocorrencia_id)
+    reparo.validar_fechamento_ocorrencia_critica(sessao, oc, dados.status)
+    oc.status = dados.status.value
+    sessao.flush()
+    sessao.refresh(oc)
+    return _saida(sessao, [oc])[0]
+
+
 @rotas.post("/ocorrencias/{ocorrencia_id}/ocultar", status_code=status.HTTP_204_NO_CONTENT, dependencies=[_pode(*OCULTAR)])
 def ocultar_ocorrencia(ocorrencia_id: int, sessao: SessaoDep):
     servico.ocultar(sessao, ocorrencia_id)
@@ -185,6 +215,138 @@ def abrir_chamado(ocorrencia_id: int, sessao: SessaoDep, usuario: UsuarioAtual):
     oc = servico.obter(sessao, ocorrencia_id)
     aviso = servico.abrir_chamado_manutencao(sessao, oc, usuario)
     return RegistroSaida(ocorrencia=_saida(sessao, [oc])[0], avisos=[AvisoSaida.de(aviso)])
+
+
+# ---------------------------------------------------------------- Fase 3: Reparo, Reteste, MRB e 8D/5W2H
+
+
+@rotas.get("/reparos", response_model=PainelReparoSaida)
+def listar_reparos(
+    sessao: SessaoDep,
+    disposicao: DisposicaoOcorrencia | None = None,
+    limite: int = Query(200, ge=1, le=500),
+):
+    dados = reparo.listar_laudos(sessao, disposicao=disposicao, limite=limite)
+    return PainelReparoSaida(
+        fila=_saida(sessao, dados["fila"]),
+        laudos=[LaudoReparoSaida.de(l) for l in dados["laudos"]],
+    )
+
+
+@rotas.post("/reparos/{ocorrencia_id}/assumir", response_model=LaudoReparoSaida, dependencies=[_pode(*REPARO_BENCH)])
+def assumir_reparo(ocorrencia_id: int, sessao: SessaoDep, usuario: UsuarioAtual):
+    return LaudoReparoSaida.de(reparo.assumir_reparo(sessao, usuario, ocorrencia_id))
+
+
+@rotas.post(
+    "/reparos/{laudo_id}/solicitar-componente",
+    response_model=SolicitacaoReparoSaida,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[_pode(*REPARO_BENCH)],
+)
+def solicitar_componente_reparo(
+    laudo_id: int,
+    dados: SolicitarComponenteReparoEntrada,
+    sessao: SessaoDep,
+    usuario: UsuarioAtual,
+):
+    """US-REP-05: Solicita componente substituto ao Almoxarifado vinculado ao reparo."""
+    laudo, sol = reparo.solicitar_componente_reparo(
+        sessao,
+        usuario,
+        laudo_id,
+        componente_id=dados.componente_id,
+        quantidade=dados.quantidade,
+        justificativa=dados.justificativa,
+    )
+    return SolicitacaoReparoSaida(
+        laudo=LaudoReparoSaida.de(laudo),
+        solicitacao_id=sol.id,
+        solicitacao_status=sol.status,
+    )
+
+
+@rotas.post("/reparos/{laudo_id}/concluir", response_model=LaudoReparoSaida, dependencies=[_pode(*REPARO_BENCH)])
+def concluir_reparo(
+    laudo_id: int,
+    dados: ConcluirReparoEntrada,
+    sessao: SessaoDep,
+    usuario: UsuarioAtual,
+):
+    return LaudoReparoSaida.de(reparo.concluir_reparo(sessao, usuario, laudo_id, **dados.model_dump()))
+
+
+@rotas.post("/reparos/{laudo_id}/reteste", response_model=LaudoReparoSaida, dependencies=[_pode(*RETESTE_QLD)])
+def registrar_reteste(
+    laudo_id: int,
+    dados: RetesteEntrada,
+    sessao: SessaoDep,
+    usuario: UsuarioAtual,
+):
+    return LaudoReparoSaida.de(reparo.registrar_reteste(sessao, usuario, laudo_id, **dados.model_dump()))
+
+
+@rotas.get("/mrb", response_model=PainelMRBSaida)
+def listar_mrb(sessao: SessaoDep):
+    dados = reparo.listar_mrb(sessao)
+    return PainelMRBSaida(
+        pendentes=_saida(sessao, dados["pendentes"]),
+        decisoes=[DecisaoMRBSaida.de(d) for d in dados["decisoes"]],
+    )
+
+
+@rotas.post("/mrb/{ocorrencia_id}/decidir", response_model=DecisaoMRBSaida, dependencies=[_pode(*MRB_DECIDIR)])
+def decidir_mrb(
+    ocorrencia_id: int,
+    dados: DecidirMRBEntrada,
+    sessao: SessaoDep,
+    usuario: UsuarioAtual,
+):
+    return DecisaoMRBSaida.de(
+        reparo.decidir_mrb(
+            sessao,
+            usuario,
+            ocorrencia_id,
+            decisao=dados.decisao,
+            justificativa_tecnica=dados.justificativa_tecnica,
+            componentes_aproveitados=[c.model_dump() for c in dados.componentes_aproveitados],
+        )
+    )
+
+
+@rotas.get("/planos-acao", response_model=list[PlanoAcaoSaida])
+def listar_planos_acao(sessao: SessaoDep):
+    return [PlanoAcaoSaida.de(p) for p in reparo.listar_planos_acao(sessao)]
+
+
+@rotas.post(
+    "/planos-acao",
+    response_model=PlanoAcaoSaida,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[_pode(*PLANO_8D)],
+)
+def criar_plano_acao(dados: PlanoAcaoCriarEntrada, sessao: SessaoDep, usuario: UsuarioAtual):
+    return PlanoAcaoSaida.de(reparo.criar_plano_acao(sessao, usuario, **dados.model_dump()))
+
+
+@rotas.post(
+    "/planos-acao/{plano_id}/acoes",
+    response_model=PlanoAcaoSaida,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[_pode(*PLANO_8D)],
+)
+def adicionar_acao_5w2h(plano_id: int, dados: Acao5W2HCriarEntrada, sessao: SessaoDep):
+    return PlanoAcaoSaida.de(reparo.adicionar_acao_5w2h(sessao, plano_id=plano_id, **dados.model_dump()))
+
+
+@rotas.patch("/planos-acao/{plano_id}/acoes/{acao_id}", response_model=PlanoAcaoSaida, dependencies=[_pode(*PLANO_8D)])
+def atualizar_acao_5w2h(plano_id: int, acao_id: int, dados: Acao5W2HStatusEntrada, sessao: SessaoDep):
+    return PlanoAcaoSaida.de(reparo.atualizar_acao_5w2h(sessao, plano_id=plano_id, acao_id=acao_id, novo_status=dados.status))
+
+
+@rotas.post("/planos-acao/{plano_id}/verificar-eficacia", response_model=PlanoAcaoSaida, dependencies=[_pode(*PLANO_8D)])
+def verificar_eficacia(plano_id: int, dados: VerificarEficaciaEntrada, sessao: SessaoDep, usuario: UsuarioAtual):
+    return PlanoAcaoSaida.de(reparo.verificar_eficacia_plano(sessao, usuario, plano_id=plano_id, **dados.model_dump()))
 
 
 # ---------------------------------------------------------------- painel

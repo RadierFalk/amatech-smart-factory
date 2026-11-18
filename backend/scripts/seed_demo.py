@@ -7,17 +7,23 @@ Cada tabela só é povoada se estiver vazia, então rodar de novo não duplica n
 Para trazer os dados reais dos bancos SQLite antigos, use o script de migração (HANDOFF_POSTGRES.md).
 Não use em produção: a senha é pública (está no README).
 """
+from datetime import timedelta
+
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core import tempo
 from app.core.config import obter_configuracao
 from app.core.db import SessaoLocal
 from app.core.rbac import Perfil
 from app.core.seguranca import gerar_hash
 from app.modulos.auditoria import registro as auditoria
+from app.modulos.dashboard import calculo
+from app.modulos.dashboard.modelos import Meta, Turno
 from app.modulos.manutencao.modelos import Equipamento, Peca
 from app.modulos.qualidade import servico as servico_qld
 from app.modulos.qualidade.modelos import Estacao, Produto, TipoDefeito
+from app.modulos.rastreabilidade.modelos import Modelo
 from app.modulos.usuarios.modelos import Usuario
 from scripts import demo_dashboard, demo_eventos, demo_rastreabilidade
 
@@ -27,10 +33,15 @@ SERVICO = obter_configuracao().matricula_servico
 PERSONAS = [
     ("ADM-0001", "Ana Souza", Perfil.ADMINISTRADOR),
     ("GES-0001", "Orlando Vandres", Perfil.SUPERVISOR),
-    ("QUA-0001", "Maria Santos", Perfil.INSPETOR),
-    ("OPE-0001", "João Silva", Perfil.OPERADOR),
-    ("TEC-2001", "João Lima Silva", Perfil.TECNICO),
+    ("PCP-0001", "Paulo Castro", Perfil.PCPM),
     ("ALM-0001", "Carlos Oliveira", Perfil.ALMOXARIFE),
+    ("ALI-0001", "Aline Costa", Perfil.ALIMENTADOR),
+    ("LID-0001", "Lucas Dantas", Perfil.LIDER),
+    ("OPE-0001", "João Silva", Perfil.OPERADOR),
+    ("QUA-0001", "Maria Santos", Perfil.INSPETOR),
+    ("REP-0001", "Renato Peixoto", Perfil.REPARADOR),
+    ("ENG-0001", "Eduardo Nogueira", Perfil.ENGENHEIRO),
+    ("TEC-2001", "João Lima Silva", Perfil.TECNICO),
 ]
 
 # Mesmas TAGs de manutencao/docs/02_DATABASE_SCHEMA.sql (a Qualidade e a Rastreabilidade usam essas TAGs).
@@ -61,9 +72,11 @@ PECAS = [
 ESTACOES = [
     ("SMT", "Montagem de componentes eletrônicos"),
     ("Inserção Manual", "Inserção manual de componentes"),
+    ("Teste Elétrico (ICT)", "Teste elétrico dos componentes na placa"),
     ("Montagem Final", "Montagem final do notebook"),
     ("Instalação de Software", "Instalação e configuração do software"),
     ("Teste Funcional", "Testes funcionais do produto"),
+    ("Burn-in", "Teste de stress térmico e confiabilidade"),
     ("Inspeção de Qualidade", "Inspeção e controle da qualidade"),
     ("Embalagem", "Embalagem do produto final"),
 ]
@@ -122,6 +135,20 @@ def popular(sessao: Session) -> list[str]:
     if ligados:
         feito.append(f"qld.produtos: {ligados} notebooks ligados às produções da Rastreabilidade")
     feito += demo_dashboard.popular(sessao, pessoas.get("GES-0001"))
+    if _vazia(sessao, Meta) and pessoas.get("GES-0001"):
+        hoje = calculo.hoje_na_fabrica()
+        agora = tempo.agora()
+        turnos = list(sessao.scalars(select(Turno)))
+        modelos = list(sessao.scalars(select(Modelo)))
+        if turnos and modelos:
+            for dia_offset in range(7):
+                d = hoje - timedelta(days=dia_offset)
+                for t in turnos:
+                    for m in modelos:
+                        sessao.add(Meta(data=d, turno_id=t.id, modelo_id=m.id, quantidade=50,
+                                        registrado_por_id=pessoas["GES-0001"].id, registrado_em=agora))
+            sessao.flush()
+            feito.append("dsh.metas: metas de demonstração criadas para o fluxo PPB")
     sessao.flush()
     feito += demo_eventos.popular(sessao, pessoas)
     sessao.flush()

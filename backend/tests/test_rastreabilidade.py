@@ -25,9 +25,14 @@ def ras(sessao, criar_usuario, monkeypatch):
     u = {
         "adm": criar_usuario("ADM-0001", Perfil.ADMINISTRADOR, nome="Ana"),
         "ges": criar_usuario("GES-0001", Perfil.SUPERVISOR, nome="Orlando"),
+        "pcp": criar_usuario("PCP-0001", Perfil.PCPM, nome="Paulo"),
+        "alm": criar_usuario("ALM-0001", Perfil.ALMOXARIFE, nome="Carlos"),
+        "ali": criar_usuario("ALI-0001", Perfil.ALIMENTADOR, nome="Aline"),
+        "lid": criar_usuario("LID-0001", Perfil.LIDER, nome="Lucas"),
         "ope": criar_usuario("OPE-0001", Perfil.OPERADOR, nome="João"),
         "qua": criar_usuario("QUA-0001", Perfil.INSPETOR, nome="Maria"),
-        "alm": criar_usuario("ALM-0001", Perfil.ALMOXARIFE, nome="Carlos"),
+        "rep": criar_usuario("REP-0001", Perfil.REPARADOR, nome="Renato"),
+        "eng": criar_usuario("ENG-0001", Perfil.ENGENHEIRO, nome="Eduardo"),
         "tec": criar_usuario("TEC-2001", Perfil.TECNICO, nome="João Lima"),
         "svc": criar_usuario("SVC-INTEGRACAO", Perfil.OPERADOR, ativo=False, nome="Integração"),
     }
@@ -42,7 +47,17 @@ def ras(sessao, criar_usuario, monkeypatch):
 
 
 def nova_producao(cliente, h, ras, **extra):
-    r = cliente.post("/api/ras/producoes", headers=h, json={"modelo_id": ras["modelo"], **extra})
+    payload = {"modelo_id": ras["modelo"], "golden_sample": True, **extra}
+    r = cliente.post("/api/ras/producoes", headers=h, json=payload)
+    if r.status_code == 403:
+        from tests.conftest import SENHA
+        if "responsavel_id" not in extra:
+            r_me = cliente.get("/api/auth/me", headers=h)
+            if r_me.status_code == 200:
+                payload["responsavel_id"] = r_me.json()["id"]
+        r_adm = cliente.post("/api/auth/login", json={"matricula": "ADM-0001", "senha": SENHA})
+        h_adm = {"Authorization": f"Bearer {r_adm.json()['access_token']}"}
+        r = cliente.post("/api/ras/producoes", headers=h_adm, json=payload)
     assert r.status_code == 201, r.text
     return r.json()
 
@@ -58,7 +73,8 @@ def test_permissoes_por_persona(cliente, token_de, ras):
     esperado = {
         "ADM-0001": dict(producao=True, excluir_producao=True, solicitar=True, baixar=True, componentes=True, modelos_etapas=True),
         "GES-0001": dict(producao=True, excluir_producao=True, solicitar=True, baixar=False, componentes=True, modelos_etapas=True),
-        "OPE-0001": dict(producao=True, excluir_producao=False, solicitar=True, baixar=False, componentes=False, modelos_etapas=False),
+        "LID-0001": dict(producao=True, excluir_producao=False, solicitar=False, baixar=False, componentes=False, modelos_etapas=False),
+        "OPE-0001": dict(producao=False, excluir_producao=False, solicitar=True, baixar=False, componentes=False, modelos_etapas=False),
         "QUA-0001": dict(producao=True, excluir_producao=False, solicitar=False, baixar=False, componentes=False, modelos_etapas=False),
         "ALM-0001": dict(producao=False, excluir_producao=False, solicitar=True, baixar=True, componentes=True, modelos_etapas=False),
     }
@@ -77,9 +93,9 @@ def test_criar_producao_gera_serie_id_unica_e_primeira_passagem(cliente, token_d
     p = nova_producao(cliente, token_de("OPE-0001"), ras)
     assert p["numero_serie"] == f"AMT-{p['id']:06d}"
     assert p["id_unica"] == f"PRD-{p['numero_serie']}-20261111"  # dia da fábrica, não o dia UTC
-    assert p["etapa_nome"] == "Em Fila" and p["responsavel_nome"] == "João"
-    assert [h["etapa_nome"] for h in p["passagens"]] == ["Em Fila"]
-    assert p["proxima_etapa_id"] == ras["etapa"]["Em Montagem"]
+    assert p["etapa_nome"] == "Em Fila (Kitting)" and p["responsavel_nome"] == "João"
+    assert [h["etapa_nome"] for h in p["passagens"]] == ["Em Fila (Kitting)"]
+    assert p["proxima_etapa_id"] == ras["etapa"]["SMT"]
 
 
 def test_almoxarife_nao_cria_producao(cliente, token_de, ras):
@@ -92,20 +108,20 @@ def test_mudar_etapa_registra_passagem_e_reprovar_exige_falha(cliente, token_de,
     p = nova_producao(cliente, token_de("OPE-0001"), ras)
     e = ras["etapa"]
 
-    r = mudar(cliente, h, p["id"], e["Em Montagem"], responsavel_id=ras["u"]["ope"].id)
-    assert r.status_code == 200 and r.json()["etapa_nome"] == "Em Montagem"
-    assert mudar(cliente, h, p["id"], e["Em Montagem"]).status_code == 409  # já está nessa etapa
+    r = mudar(cliente, h, p["id"], e["SMT"], responsavel_id=ras["u"]["ope"].id)
+    assert r.status_code == 200 and r.json()["etapa_nome"] == "SMT"
+    assert mudar(cliente, h, p["id"], e["SMT"]).status_code == 409  # já está nessa etapa
 
-    sem_falha = mudar(cliente, h, p["id"], e["Reprovado"])
+    sem_falha = mudar(cliente, h, p["id"], e["Reprovado (Triagem)"])
     assert sem_falha.status_code == 422 and "falha" in sem_falha.text
 
-    r = mudar(cliente, h, p["id"], e["Reprovado"], descricao_falha="Tela com pixels mortos", motivo_reprovacao="Defeito de tela")
+    r = mudar(cliente, h, p["id"], e["Reprovado (Triagem)"], descricao_falha="Tela com pixels mortos", motivo_reprovacao="Defeito de tela")
     d = r.json()
-    assert d["etapa_nome"] == "Reprovado"
-    assert [x["etapa_nome"] for x in d["passagens"]] == ["Em Fila", "Em Montagem", "Reprovado"]
+    assert d["etapa_nome"] == "Reprovado (Triagem)"
+    assert [x["etapa_nome"] for x in d["passagens"]] == ["Em Fila (Kitting)", "SMT", "Reprovado (Triagem)"]
     assert d["passagens"][-1]["usuario_nome"] == "Maria"
     assert d["nao_conformidades"][0]["motivo_reprovacao"] == "Defeito de tela"
-    assert d["proxima_etapa_id"] == e["Em Montagem"]  # de Reprovado volta para a 2ª etapa (retrabalho)
+    assert d["proxima_etapa_id"] == e["SMT"]  # de Reprovado (Triagem) volta para a 2ª etapa (retrabalho)
 
 
 def test_nao_conformidade_sem_mudar_etapa(cliente, token_de, ras):
@@ -113,21 +129,23 @@ def test_nao_conformidade_sem_mudar_etapa(cliente, token_de, ras):
     r = cliente.post(f"/api/ras/producoes/{p['id']}/nao-conformidades", headers=token_de("QUA-0001"),
                      json={"descricao_falha": "Risco na tampa", "motivo_reprovacao": "Estético"})
     assert r.status_code == 201
-    assert r.json()["etapa_nome"] == "Em Fila" and len(r.json()["nao_conformidades"]) == 1
+    assert r.json()["etapa_nome"] == "Em Fila (Kitting)" and len(r.json()["nao_conformidades"]) == 1
 
 
 def test_busca_e_filtros(cliente, token_de, ras):
     h = token_de("OPE-0001")
+    h_lid = token_de("LID-0001")
     a = nova_producao(cliente, h, ras)
     b = nova_producao(cliente, h, ras)
-    mudar(cliente, h, b["id"], ras["etapa"]["Em Montagem"])
+    assert mudar(cliente, h, b["id"], ras["etapa"]["SMT"]).status_code == 403
+    assert mudar(cliente, h_lid, b["id"], ras["etapa"]["SMT"]).status_code == 200
 
     def series(**params):
         return [p["numero_serie"] for p in cliente.get("/api/ras/producoes", headers=h, params=params).json()]
 
     assert series(busca=a["numero_serie"][-3:]) == [a["numero_serie"]]
     assert series(busca="n14") == [b["numero_serie"], a["numero_serie"]]  # atualizada por último primeiro
-    assert series(etapa_id=ras["etapa"]["Em Montagem"]) == [b["numero_serie"]]
+    assert series(etapa_id=ras["etapa"]["SMT"]) == [b["numero_serie"]]
 
 
 def test_excluir_producao(cliente, token_de, ras):
@@ -204,18 +222,18 @@ def test_baixa_maior_que_estoque_e_solicitacao_cancelada(cliente, token_de, ras)
 
 def test_maquina_informa_etapa_com_chave(cliente, token_de, ras, sessao):
     p = nova_producao(cliente, token_de("OPE-0001"), ras)
-    corpo = {"numero_serie": p["numero_serie"].lower(), "etapa": "em teste", "maquina": "TEST-01"}
+    corpo = {"numero_serie": p["numero_serie"].lower(), "etapa": "smt", "maquina": "SMT-01"}
     assert cliente.post("/api/ras/maquinas/status", json=corpo).status_code == 401
     assert cliente.post("/api/ras/maquinas/status", json=corpo, headers={"X-API-Key": "errada"}).status_code == 401
 
     r = cliente.post("/api/ras/maquinas/status", json=corpo, headers=CHAVE)
-    assert r.status_code == 200 and r.json()["alterado"] is True and r.json()["producao"]["etapa_nome"] == "Em Teste"
+    assert r.status_code == 200 and r.json()["alterado"] is True and r.json()["producao"]["etapa_nome"] == "SMT"
     assert cliente.post("/api/ras/maquinas/status", json=corpo, headers=CHAVE).json()["alterado"] is False
 
-    r = cliente.post("/api/ras/maquinas/status", json={**corpo, "etapa": "Reprovado"}, headers=CHAVE)
+    r = cliente.post("/api/ras/maquinas/status", json={**corpo, "etapa": "Reprovado (Triagem)"}, headers=CHAVE)
     sessao.expire_all()
     nc = sessao.scalar(select(NaoConformidade))
-    assert "TEST-01" in nc.descricao_falha and nc.usuario_id == ras["u"]["svc"].id
+    assert "SMT-01" in nc.descricao_falha and nc.usuario_id == ras["u"]["svc"].id
     origens = sessao.scalars(select(Passagem.origem).where(Passagem.producao_id == p["id"]).order_by(Passagem.id)).all()
     assert origens == ["MANUAL", "MAQUINA/IOT", "MAQUINA/IOT"]
 
@@ -260,12 +278,12 @@ def _etapas(cliente, h, producao_id):
 def test_qualidade_reprova_e_reprocessa(cliente, token_de, ras, inspecao):
     h = token_de("ADM-0001")
     p = nova_producao(cliente, h, ras)
-    mudar(cliente, h, p["id"], ras["etapa"]["Em Teste"])
+    mudar(cliente, h, p["id"], ras["etapa"]["Teste Funcional (FCT)"])
 
     r = inspecao(cliente, p["numero_serie"], "REPROVADO")
     assert "marcado como Reprovado" in r["avisos"][0]["mensagem"]
     d = cliente.get(f"/api/ras/producoes/{p['id']}", headers=h).json()
-    assert d["etapa_nome"] == "Reprovado"
+    assert d["etapa_nome"] == "Reprovado (Triagem)"
     nc = d["nao_conformidades"][0]
     assert (nc["origem_sistema"], nc["id_externo"]) == ("qualidade", f"QLD-{r['ocorrencia']['id']}")
     assert nc["motivo_reprovacao"] == "Tela (Maior)"
@@ -273,31 +291,31 @@ def test_qualidade_reprova_e_reprocessa(cliente, token_de, ras, inspecao):
 
     outro = nova_producao(cliente, h, ras)
     inspecao(cliente, outro["numero_serie"], "EM_REPROCESSO")
-    assert _etapas(cliente, h, outro["id"]) == ["Em Fila", "Reprovado", "Em Montagem"]
+    assert _etapas(cliente, h, outro["id"]) == ["Em Fila (Kitting)", "Reprovado (Triagem)", "Montagem Final"]
 
 
 def test_qualidade_reprova_notebook_ja_reprovado_grava_a_nao_conformidade(cliente, token_de, ras, inspecao):
     h = token_de("ADM-0001")
     p = nova_producao(cliente, h, ras)
-    mudar(cliente, h, p["id"], ras["etapa"]["Reprovado"], descricao_falha="Teclado", motivo_reprovacao="Falha no teclado")
+    mudar(cliente, h, p["id"], ras["etapa"]["Reprovado (Triagem)"], descricao_falha="Teclado", motivo_reprovacao="Falha no teclado")
 
     r = inspecao(cliente, p["numero_serie"], "REPROVADO")
     assert "já estava Reprovado; não conformidade registrada" in r["avisos"][0]["mensagem"]
     d = cliente.get(f"/api/ras/producoes/{p['id']}", headers=h).json()
-    assert [x["etapa_nome"] for x in d["passagens"]] == ["Em Fila", "Reprovado"]  # sem passagem repetida
+    assert [x["etapa_nome"] for x in d["passagens"]] == ["Em Fila (Kitting)", "Reprovado (Triagem)"]  # sem passagem repetida
     assert [(n["origem_sistema"], n["motivo_reprovacao"]) for n in d["nao_conformidades"]] == [
         (None, "Falha no teclado"), ("qualidade", "Tela (Maior)")]
 
     # Em reprocesso a partir de Reprovado: grava a NC e devolve para a montagem.
     outra = inspecao(cliente, p["numero_serie"], "EM_REPROCESSO")
-    assert "Em Montagem" in outra["avisos"][0]["mensagem"]
-    assert _etapas(cliente, h, p["id"])[-1] == "Em Montagem"
+    assert "reprovado e devolvido" in outra["avisos"][0]["mensagem"]
+    assert _etapas(cliente, h, p["id"])[-1] == "Montagem Final"
 
 
 def test_qualidade_aprova_sem_voltar_notebook_adiantado(cliente, token_de, ras, inspecao):
     h = token_de("ADM-0001")
     em_teste = nova_producao(cliente, h, ras)
-    mudar(cliente, h, em_teste["id"], ras["etapa"]["Em Teste"])
+    mudar(cliente, h, em_teste["id"], ras["etapa"]["Teste Funcional (FCT)"])
     r = inspecao(cliente, em_teste["numero_serie"], "APROVADO")
     assert "marcado como Aprovado" in r["avisos"][0]["mensagem"]
 
@@ -328,18 +346,18 @@ def test_cadastros_e_permissoes(cliente, token_de, ras):
     assert duplicado.status_code == 422
 
     nova = cliente.post("/api/ras/etapas", headers=ges, json={"nome": "Gravação de BIOS"}).json()
-    assert nova["ordem"] == 7  # depois da última etapa do fluxo principal (Expedição = 6)
+    assert nova["ordem"] == 101  # depois da última etapa do fluxo principal (Expedição = 100)
     assert cliente.delete(f"/api/ras/etapas/{nova['id']}", headers=ges).status_code == 204
-    assert cliente.delete(f"/api/ras/etapas/{ras['etapa']['Em Fila']}", headers=ges).status_code == 204  # nunca usada
+    assert cliente.delete(f"/api/ras/etapas/{ras['etapa']['Em Fila (Kitting)']}", headers=ges).status_code == 204  # nunca usada
     nova_producao(cliente, ges, ras)
-    usada = cliente.delete(f"/api/ras/etapas/{ras['etapa']['Em Montagem']}", headers=ges)
+    usada = cliente.delete(f"/api/ras/etapas/{ras['etapa']['SMT']}", headers=ges)
     assert usada.status_code == 409  # a produção começou nela (primeira etapa agora)
 
 
 def test_painel_e_relatorios(cliente, token_de, ras):
     h = token_de("ADM-0001")
     p = nova_producao(cliente, h, ras)
-    mudar(cliente, h, p["id"], ras["etapa"]["Reprovado"], descricao_falha="Wi-Fi", motivo_reprovacao="Módulo")
+    mudar(cliente, h, p["id"], ras["etapa"]["Reprovado (Triagem)"], descricao_falha="Wi-Fi", motivo_reprovacao="Módulo")
     cliente.post(f"/api/ras/producoes/{p['id']}/solicitar-materiais", headers=h)
 
     painel = cliente.get("/api/ras/painel", headers=h).json()
@@ -357,3 +375,381 @@ def test_painel_e_relatorios(cliente, token_de, ras):
     vazio = cliente.get("/api/ras/relatorios/producao", headers=h, params={"de": "2026-11-12"}).json()
     assert vazio["linhas"] == []
     assert cliente.get("/api/ras/relatorios/inexistente", headers=h).status_code == 404
+
+
+# ---------------------------------------------------------------- Fase 2: OP, CTB, Kitting e FAI (R3 e R4)
+
+
+def test_ctb_verificacao_estoque(cliente, token_de, ras):
+    """R3: Simulação e validação de Clear-to-Build (CTB) antes de criar OP."""
+    h_pcpm = token_de("PCP-0001")
+
+    # 1. Quantidade suficiente (1 notebook precisa de 1 CPU e 2 RAM; estoque tem 10 CPU e 3 RAM)
+    r_ok = cliente.get("/api/ras/ordens/ctb", headers=h_pcpm, params={"modelo_id": ras["modelo"], "quantidade": 1})
+    assert r_ok.status_code == 200, r_ok.text
+    dados_ok = r_ok.json()
+    assert dados_ok["aprovado"] is True
+    assert dados_ok.get("gargalos", []) == []
+
+    # 2. Quantidade insuficiente (5 notebooks precisam de 5 CPU e 10 RAM; estoque só tem 3 RAM)
+    r_falta = cliente.get("/api/ras/ordens/ctb", headers=h_pcpm, params={"modelo_id": ras["modelo"], "quantidade": 5})
+    assert r_falta.status_code == 200, r_falta.text
+    dados_falta = r_falta.json()
+    assert dados_falta["aprovado"] is False
+    assert len(dados_falta["gargalos"]) > 0
+
+    # 3. Quantidade inválida (negativa ou zero)
+    r_invalida = cliente.get("/api/ras/ordens/ctb", headers=h_pcpm, params={"modelo_id": ras["modelo"], "quantidade": 0})
+    assert r_invalida.status_code in (422, 400)
+
+
+def test_criar_ordem_producao_restricao_e_bloqueio_ctb(cliente, token_de, ras):
+    """R3: Criação de OP restrita a PCPM/ADM/GES e bloqueada (409) se CTB insuficiente."""
+    h_pcpm = token_de("PCP-0001")
+    h_ope = token_de("OPE-0001")
+    h_alm = token_de("ALM-0001")
+
+    # 1. Operador e Almoxarife não podem criar OP (403)
+    r_ope = cliente.post("/api/ras/ordens", headers=h_ope, json={"modelo_id": ras["modelo"], "quantidade_meta": 1, "data_planejada": "2026-11-15"})
+    assert r_ope.status_code == 403
+    assert cliente.post("/api/ras/ordens", headers=h_alm, json={"modelo_id": ras["modelo"], "quantidade_meta": 1, "data_planejada": "2026-11-15"}).status_code == 403
+
+    # 2. PCPM cria OP com estoque insuficiente (5 unidades exige 10 RAM, temos 3) -> 409
+    r_409 = cliente.post("/api/ras/ordens", headers=h_pcpm, json={"modelo_id": ras["modelo"], "quantidade_meta": 5, "data_planejada": "2026-11-15"})
+    assert r_409.status_code == 409, f"Esperava 409 para CTB insuficiente, obteve {r_409.status_code}"
+
+    # 3. PCPM cria OP com estoque suficiente (1 unidade) -> 201
+    r_201 = cliente.post("/api/ras/ordens", headers=h_pcpm, json={"modelo_id": ras["modelo"], "quantidade_meta": 1, "data_planejada": "2026-11-15"})
+    assert r_201.status_code == 201, r_201.text
+    op = r_201.json()
+    assert op["status_op"] == "AGUARDANDO_KITTING"
+    assert op["ctb_aprovado"] is True
+    assert op["quantidade_meta"] == 1
+
+
+def test_geracao_sequencial_numeros_serie_op(cliente, token_de, ras):
+    """R3: Geração consecutiva de números de série para o lote da OP."""
+    h_pcpm = token_de("PCP-0001")
+    # Aumenta estoque temporariamente para permitir lote de 3
+    cliente.patch(f"/api/ras/componentes/{ras['ram']}", headers=token_de("ADM-0001"), json={"estoque": 20})
+
+    r = cliente.post("/api/ras/ordens", headers=h_pcpm, json={"modelo_id": ras["modelo"], "quantidade_meta": 3, "data_planejada": "2026-11-15"})
+    assert r.status_code == 201, r.text
+    op = r.json()
+    unidades = op.get("unidades", [])
+    assert len(unidades) == 3
+    series = [u["numero_serie"] if isinstance(u, dict) else u for u in unidades]
+    for s in series:
+        assert s.startswith("AMT-")
+    # Verifica que os sufixos numéricos são consecutivos
+    nums = [int(s.split("-")[1]) for s in series]
+    assert nums == list(range(nums[0], nums[0] + 3))
+
+
+def test_bloqueio_criacao_avulsa_unidades_operador(cliente, token_de, ras):
+    """R3: Operador proibido de criar unidades avulsas (403); Golden Sample permitido para PCPM/ENG/ADM."""
+    h_ope = token_de("OPE-0001")
+    h_pcp = token_de("PCP-0001")
+    h_eng = token_de("ENG-0001")
+
+    # 1. Operador tentando criar unidade avulsa
+    r_ope = cliente.post("/api/ras/producoes", headers=h_ope, json={"modelo_id": ras["modelo"]})
+    assert r_ope.status_code == 403
+
+    # 2. PCPM sem flag golden_sample -> 422
+    r_sem_flag = cliente.post("/api/ras/producoes", headers=h_pcp, json={"modelo_id": ras["modelo"]})
+    assert r_sem_flag.status_code == 422
+
+    # 3. PCPM ou ENG com golden_sample: true -> 201
+    r_gs = cliente.post("/api/ras/producoes", headers=h_eng, json={"modelo_id": ras["modelo"], "golden_sample": True})
+    assert r_gs.status_code == 201, r_gs.text
+    assert r_gs.json()["numero_serie"].startswith("AMT-")
+
+
+def test_kitting_com_lote_insumo_obrigatorio(cliente, token_de, ras):
+    """R4: Kitting exige lote_insumo (422 se ausente) e transiciona OP para AGUARDANDO_ABASTECIMENTO."""
+    h_pcpm = token_de("PCP-0001")
+    h_alm = token_de("ALM-0001")
+    h_ope = token_de("OPE-0001")
+
+    # Cria OP
+    r_op = cliente.post("/api/ras/ordens", headers=h_pcpm, json={"modelo_id": ras["modelo"], "quantidade_meta": 1, "data_planejada": "2026-11-15"})
+    assert r_op.status_code == 201, r_op.text
+    op_id = r_op.json()["id"]
+
+    # 1. OPE não pode fazer kitting (403)
+    r_ope = cliente.post(f"/api/ras/ordens/{op_id}/kitting", headers=h_ope, json={"lote_insumo": "LOTE-2026-001"})
+    assert r_ope.status_code == 403
+
+    # 2. ALM faz kitting sem lote_insumo (422)
+    r_sem_lote = cliente.post(f"/api/ras/ordens/{op_id}/kitting", headers=h_alm, json={})
+    assert r_sem_lote.status_code == 422
+
+    # 3. ALM faz kitting com lote_insumo válido (200) -> status vira AGUARDANDO_ABASTECIMENTO
+    r_ok = cliente.post(f"/api/ras/ordens/{op_id}/kitting", headers=h_alm, json={"lote_insumo": "LOTE-2026-001"})
+    assert r_ok.status_code == 200, r_ok.text
+    assert r_ok.json()["status_op"] == "AGUARDANDO_ABASTECIMENTO"
+
+
+def test_confirmacao_abastecimento_linha(cliente, token_de, ras):
+    """R4: Confirmação de abastecimento por ALI grava ID e transiciona para LIBERADA_SETUP."""
+    h_pcpm = token_de("PCP-0001")
+    h_alm = token_de("ALM-0001")
+    h_ali = token_de("ALI-0001")
+    h_ope = token_de("OPE-0001")
+
+    r_op = cliente.post("/api/ras/ordens", headers=h_pcpm, json={"modelo_id": ras["modelo"], "quantidade_meta": 1, "data_planejada": "2026-11-15"})
+    assert r_op.status_code == 201, r_op.text
+    op_id = r_op.json()["id"]
+
+    # Kitting pelo ALM
+    cliente.post(f"/api/ras/ordens/{op_id}/kitting", headers=h_alm, json={"lote_insumo": "LOTE-2026-001"})
+
+    # 1. OPE não pode confirmar abastecimento (403)
+    assert cliente.post(f"/api/ras/ordens/{op_id}/confirmar-abastecimento", headers=h_ope).status_code == 403
+
+    # 2. ALI confirma abastecimento (200)
+    r_ali = cliente.post(f"/api/ras/ordens/{op_id}/confirmar-abastecimento", headers=h_ali)
+    assert r_ali.status_code == 200, r_ali.text
+    dados = r_ali.json()
+    assert dados["status_op"] == "LIBERADA_SETUP"
+    assert dados["confirmado_alimentador_por_id"] is not None
+
+
+def test_fai_aprovacao_e_bloqueio_producao(cliente, token_de, ras):
+    """R4: Bloqueia check-in antes do FAI (409) e libera para EM_PRODUCAO após aprovação por LID/QUA."""
+    h_pcpm = token_de("PCP-0001")
+    h_alm = token_de("ALM-0001")
+    h_ali = token_de("ALI-0001")
+    h_lid = token_de("LID-0001")
+    h_qua = token_de("QUA-0001")
+    h_ope = token_de("OPE-0001")
+
+    r_op = cliente.post("/api/ras/ordens", headers=h_pcpm, json={"modelo_id": ras["modelo"], "quantidade_meta": 1, "data_planejada": "2026-11-15"})
+    assert r_op.status_code == 201, r_op.text
+    op = r_op.json()
+    op_id = op["id"]
+    unidade_id = op["unidades"][0]["id"] if isinstance(op["unidades"][0], dict) else op["unidades"][0]
+
+    # Kitting e Abastecimento
+    cliente.post(f"/api/ras/ordens/{op_id}/kitting", headers=h_alm, json={"lote_insumo": "LOTE-2026-001"})
+    cliente.post(f"/api/ras/ordens/{op_id}/confirmar-abastecimento", headers=h_ali)
+
+    # 1. Tentativa de check-in na próxima etapa antes do FAI -> 409 (e operador bloqueado com 403)
+    assert mudar(cliente, h_ope, unidade_id, ras["etapa"]["SMT"]).status_code == 403
+    r_etapa_bloqueada = mudar(cliente, h_lid, unidade_id, ras["etapa"]["SMT"])
+    assert r_etapa_bloqueada.status_code == 409, f"Esperava 409 antes do FAI, obteve {r_etapa_bloqueada.status_code}"
+
+    # 2. OPE não pode aprovar FAI -> 403
+    assert cliente.post(f"/api/ras/ordens/{op_id}/aprovar-fai", headers=h_ope).status_code == 403
+
+    # 3. QUA aprova FAI -> 200, status vira EM_PRODUCAO
+    r_fai = cliente.post(f"/api/ras/ordens/{op_id}/aprovar-fai", headers=h_qua)
+    assert r_fai.status_code == 200, r_fai.text
+    assert r_fai.json()["status_op"] == "EM_PRODUCAO"
+    assert r_fai.json()["fai_aprovado_por_id"] is not None
+
+    # 4. Agora check-in na etapa SMT pela Liderança deve ser permitido
+    r_etapa_ok = mudar(cliente, h_lid, unidade_id, ras["etapa"]["SMT"])
+    assert r_etapa_ok.status_code == 200
+
+
+# ---------------------------------------------------------------- US-ALM-04 picking queue (baixar / recusar)
+
+
+def test_us_alm_04_picking_queue_atendimento_com_lote_e_origem_fiscal(cliente, token_de, ras, sessao):
+    """US-ALM-04: Atendimento de solicitação na fila de picking com lote_insumo e origem_fiscal."""
+    ope, alm = token_de("OPE-0001"), token_de("ALM-0001")
+    p = nova_producao(cliente, ope, ras)
+
+    # Cria solicitação de material (RAM, estoque inicial = 2)
+    s_resp = cliente.post(
+        "/api/ras/solicitacoes",
+        headers=ope,
+        json={"producao_id": p["id"], "componente_id": ras["ram"], "quantidade": 1},
+    )
+    assert s_resp.status_code == 201, s_resp.text
+    sol_id = s_resp.json()["id"]
+
+    # 1. Operador não pode atender / baixar solicitação na fila de picking (403 Forbidden)
+    r_ope_block = cliente.post(
+        f"/api/ras/solicitacoes/{sol_id}/baixar",
+        headers=ope,
+        json={"quantidade": 1, "lote_insumo": "LOTE-NF-88392", "origem_fiscal": "NACIONAL"},
+    )
+    assert r_ope_block.status_code == 403
+
+    # 2. Rejeição com 422 quando lote_insumo está ausente ou vazio
+    r_sem_lote = cliente.post(
+        f"/api/ras/solicitacoes/{sol_id}/baixar",
+        headers=alm,
+        json={"quantidade": 1, "lote_insumo": "", "origem_fiscal": "NACIONAL"},
+    )
+    assert r_sem_lote.status_code == 422
+
+    # 3. Sucesso: Almoxarife baixa na fila com lote_insumo e origem_fiscal (201 Created)
+    r_baixa = cliente.post(
+        f"/api/ras/solicitacoes/{sol_id}/baixar",
+        headers=alm,
+        json={"quantidade": 1, "lote_insumo": "LOTE-NF-88392-2026", "origem_fiscal": "NACIONAL"},
+    )
+    assert r_baixa.status_code == 201, r_baixa.text
+    baixa_dados = r_baixa.json()
+    assert baixa_dados["solicitacao_id"] == sol_id
+    assert baixa_dados["quantidade"] == 1
+    assert baixa_dados["lote_insumo"] == "LOTE-NF-88392-2026"
+    assert baixa_dados["origem_fiscal"] == "NACIONAL"
+
+    # 4. Verifica que a solicitação foi atualizada para ATENDIDA com lote e origem fiscal gravados
+    sols = cliente.get("/api/ras/solicitacoes", headers=alm, params={"status": "ATENDIDA"}).json()
+    sol_atendida = next((s for s in sols if s["id"] == sol_id), None)
+    assert sol_atendida is not None
+    assert sol_atendida["status"] == "ATENDIDA"
+    assert sol_atendida["lote_insumo"] == "LOTE-NF-88392-2026"
+    assert sol_atendida["origem_fiscal"] == "NACIONAL"
+    assert sol_atendida["quantidade_baixada"] == 1
+
+    # 5. Verifica que o estoque do componente foi debitado (3 -> 2)
+    sessao.expire_all()
+    comp = sessao.get(Componente, ras["ram"])
+    assert comp.estoque == 2
+
+
+def test_us_alm_04_picking_queue_recusa_com_motivo(cliente, token_de, ras):
+    """US-ALM-04: Recusa de solicitação na fila de picking informando motivo_recusa."""
+    ope, alm = token_de("OPE-0001"), token_de("ALM-0001")
+    p = nova_producao(cliente, ope, ras)
+
+    # Cria solicitação
+    s_resp = cliente.post(
+        "/api/ras/solicitacoes",
+        headers=ope,
+        json={"producao_id": p["id"], "componente_id": ras["ram"], "quantidade": 1},
+    )
+    assert s_resp.status_code == 201, s_resp.text
+    sol_id = s_resp.json()["id"]
+
+    # 1. Operador não pode recusar solicitação na fila de picking (403 Forbidden)
+    r_ope_block = cliente.post(
+        f"/api/ras/solicitacoes/{sol_id}/recusar",
+        headers=ope,
+        json={"motivo_recusa": "Lote avariado"},
+    )
+    assert r_ope_block.status_code == 403
+
+    # 2. Rejeição com 422 quando motivo_recusa está vazio
+    r_sem_motivo = cliente.post(
+        f"/api/ras/solicitacoes/{sol_id}/recusar",
+        headers=alm,
+        json={"motivo_recusa": "   "},
+    )
+    assert r_sem_motivo.status_code == 422
+
+    # 3. Sucesso: Almoxarife recusa com motivo válido (200 OK)
+    motivo = "Insumo oxidado no estoque físico durante triagem"
+    r_recusa = cliente.post(
+        f"/api/ras/solicitacoes/{sol_id}/recusar",
+        headers=alm,
+        json={"motivo_recusa": motivo},
+    )
+    assert r_recusa.status_code == 200, r_recusa.text
+    recusa_dados = r_recusa.json()
+    assert recusa_dados["id"] == sol_id
+    assert recusa_dados["status"] == "CANCELADA"
+    assert recusa_dados["motivo_recusa"] == motivo
+
+    # 4. Tentativa posterior de baixa em solicitação recusada/cancelada retorna 409 Conflict
+    r_baixa_bloqueada = cliente.post(
+        f"/api/ras/solicitacoes/{sol_id}/baixar",
+        headers=alm,
+        json={"quantidade": 1, "lote_insumo": "LOTE-X", "origem_fiscal": "NACIONAL"},
+    )
+    assert r_baixa_bloqueada.status_code == 409
+
+    # 5. Tentativa de recusar novamente solicitação já cancelada retorna 409 Conflict
+    r_recusa_repetida = cliente.post(
+        f"/api/ras/solicitacoes/{sol_id}/recusar",
+        headers=alm,
+        json={"motivo_recusa": "Outro motivo qualquer"},
+    )
+    assert r_recusa_repetida.status_code == 409
+
+
+def test_us_alm_04_recusar_solicitacao_ja_baixada_ou_atendida_retorna_409(cliente, token_de, ras):
+    """US-ALM-04: Recusa bloqueada (409) para solicitações com baixas já realizadas ou status ATENDIDA."""
+    ope, alm = token_de("OPE-0001"), token_de("ALM-0001")
+    p = nova_producao(cliente, ope, ras)
+
+    # Cria solicitação
+    s_resp = cliente.post(
+        "/api/ras/solicitacoes",
+        headers=ope,
+        json={"producao_id": p["id"], "componente_id": ras["ram"], "quantidade": 1},
+    )
+    assert s_resp.status_code == 201, s_resp.text
+    sol_id = s_resp.json()["id"]
+
+    # Almoxarife baixa a solicitação
+    r_baixa = cliente.post(
+        f"/api/ras/solicitacoes/{sol_id}/baixar",
+        headers=alm,
+        json={"quantidade": 1, "lote_insumo": "LOTE-ADV-TEST", "origem_fiscal": "NACIONAL"},
+    )
+    assert r_baixa.status_code == 201, r_baixa.text
+
+    # Tentativa de recusa em solicitação com baixa / atendida deve falhar com 409 Conflict
+    r_recusa_apos_baixa = cliente.post(
+        f"/api/ras/solicitacoes/{sol_id}/recusar",
+        headers=alm,
+        json={"motivo_recusa": "Tentativa indevida de recusar após baixa"},
+    )
+    assert r_recusa_apos_baixa.status_code == 409
+    assert "Não é possível recusar solicitação que já possui baixas / foi atendida." in r_recusa_apos_baixa.json()["detail"]
+
+
+def test_bloqueio_pular_etapa_inicial_smt_ordem_producao(cliente, token_de, ras):
+    """R4: Unidade de OP em 'Em Fila (Kitting)' só pode avançar para a primeira etapa PPB (SMT). Pulos bloqueados com 409."""
+    h_pcp = token_de("PCP-0001")
+    h_alm = token_de("ALM-0001")
+    h_ali = token_de("ALI-0001")
+    h_lid = token_de("LID-0001")
+    h_qua = token_de("QUA-0001")
+    h_ope = token_de("OPE-0001")
+
+    # 1. Criação da OP, Kitting, Abastecimento e Aprovação do FAI
+    r_op = cliente.post(
+        "/api/ras/ordens",
+        headers=h_pcp,
+        json={"modelo_id": ras["modelo"], "quantidade_meta": 1, "data_planejada": "2026-11-15"},
+    )
+    assert r_op.status_code == 201, r_op.text
+    op = r_op.json()
+    op_id = op["id"]
+    unidade_id = op["unidades"][0]["id"] if isinstance(op["unidades"][0], dict) else op["unidades"][0]
+
+    cliente.post(f"/api/ras/ordens/{op_id}/kitting", headers=h_alm, json={"lote_insumo": "LOTE-SMT-TEST"})
+    cliente.post(f"/api/ras/ordens/{op_id}/confirmar-abastecimento", headers=h_ali)
+    cliente.post(f"/api/ras/ordens/{op_id}/aprovar-fai", headers=h_qua)
+
+    # Operador não manipula etapas diretamente (403)
+    assert mudar(cliente, h_ope, unidade_id, ras["etapa"]["SMT"]).status_code == 403
+
+    # 2. Tentativa de pular diretamente para Inserção Manual (PTH) -> 409 Conflict
+    r_pulo_pth = mudar(cliente, h_lid, unidade_id, ras["etapa"]["Inserção Manual (PTH)"])
+    assert r_pulo_pth.status_code == 409
+    assert "Check-in inicial da Ordem de Produção deve ser realizado na etapa SMT." in r_pulo_pth.json()["detail"]
+
+    # 3. Tentativa de pular diretamente para Expedição -> 409 Conflict
+    r_pulo_exp = mudar(cliente, h_lid, unidade_id, ras["etapa"]["Expedição"])
+    assert r_pulo_exp.status_code == 409
+    assert "Check-in inicial da Ordem de Produção deve ser realizado na etapa SMT." in r_pulo_exp.json()["detail"]
+
+    # 4. Check-in correto na primeira etapa (SMT) -> 200 OK
+    r_smt = mudar(cliente, h_lid, unidade_id, ras["etapa"]["SMT"])
+    assert r_smt.status_code == 200
+
+    # 5. Uma vez em SMT, avanço sequencial para PTH deve ser permitido -> 200 OK
+    r_pth = mudar(cliente, h_lid, unidade_id, ras["etapa"]["Inserção Manual (PTH)"])
+    assert r_pth.status_code == 200
+
+

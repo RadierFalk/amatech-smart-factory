@@ -132,6 +132,54 @@ interface Alerta {
           }
         </section>
       </div>
+
+      @if (d.oee) {
+        <section class="kpis" aria-label="Indicadores industriais PIM e PPB/SUFRAMA">
+          <am-kpi rotulo="OEE Global" [valor]="percentual(d.oee.oee_pct)"
+            [legenda]="'Disp ' + percentual(d.oee.disponibilidade_pct) + ' × Perf ' + percentual(d.oee.performance_pct) + ' × Qual ' + percentual(d.oee.qualidade_pct)" />
+          @if (d.qualidade_pim; as qp) {
+            <am-kpi rotulo="FPY (1ª Passagem)" [valor]="percentual(qp.fpy_pct)"
+              [legenda]="numero(qp.fpy_aprovadas) + '/' + numero(qp.unidades_avaliadas) + ' sem retrabalho'" />
+            <am-kpi rotulo="Retrabalho vs Scrap" [valor]="percentual(qp.retrabalho_pct) + ' / ' + percentual(qp.scrap_pct)"
+              [legenda]="numero(qp.em_reparo) + ' em reparo · ' + numero(qp.em_quarentena_mrb) + ' MRB'" />
+          }
+          @if (d.conformidade_ppb; as ppb) {
+            <am-kpi rotulo="Conformidade PPB/SUFRAMA" [valor]="percentual(ppb.rastreabilidade_completa_pct)"
+              [legenda]="'ZFM: ' + numero(ppb.ppb_zfm) + ' · NAC: ' + numero(ppb.nacional) + ' · IMP: ' + numero(ppb.importado)" />
+          }
+          @if (d.detalhamento_paradas; as dp) {
+            <am-kpi rotulo="Paradas (MRO / Try-out)" [valor]="duracao(dp.reparo_tecnico_minutos)"
+              [legenda]="'Espera MRO: ' + duracao(dp.espera_peca_minutos) + ' · Try-out: ' + duracao(dp.tryout_minutos)" />
+          }
+        </section>
+      }
+
+      @if (d.quadro_hora_a_hora?.length) {
+        <section class="cartao tabela-rolagem" aria-label="Quadro Hora a Hora da linha">
+          <h2 class="titulo-secao">Quadro Hora a Hora</h2>
+          <table class="tabela">
+            <thead>
+              <tr>
+                <th scope="col">Hora</th><th scope="col">Turno</th><th scope="col">Meta/h</th>
+                <th scope="col">Realizada</th><th scope="col">Aprovada</th><th scope="col">Reprovada</th><th scope="col">Acumulado</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (h of d.quadro_hora_a_hora!; track h.hora) {
+                <tr>
+                  <td class="codigo">{{ h.hora }}</td>
+                  <td>{{ h.turno }}</td>
+                  <td>{{ numero(h.meta_hora) }}</td>
+                  <td><strong>{{ numero(h.realizada) }}</strong></td>
+                  <td>{{ numero(h.aprovada) }}</td>
+                  <td>{{ numero(h.reprovada) }}</td>
+                  <td>{{ numero(h.acumulado) }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </section>
+      }
     }
   `,
   styleUrl: './abas.scss',

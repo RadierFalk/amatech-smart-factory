@@ -37,6 +37,7 @@ import { MntService } from '../mnt.service';
             @for (s of setores(); track s) { <option [value]="s">{{ s }}</option> }
           </select>
         </label>
+        <a class="btn" routerLink="../preventivas">Checklist TPM / Preventivas</a>
       </div>
 
       @if (erro(); as m) { <div class="aviso erro" role="alert">{{ m }}</div> }
@@ -84,7 +85,7 @@ import { MntService } from '../mnt.service';
   `,
   styles: `
     .filtro { min-width: 220px; }
-    .resumo { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-3); }
+    .resumo { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--space-3); }
     .contador { display: grid; gap: var(--space-1); }
     .numero { font-family: var(--font-display); font-size: 32px; line-height: 36px; font-weight: 600; font-variant-numeric: tabular-nums; }
     .grade { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: var(--space-4); }
@@ -120,7 +121,13 @@ export class Painel {
     this.setor() ? this.equipamentos().filter((e) => e.setor === this.setor()) : this.equipamentos(),
   );
   protected readonly resumo = computed(() => {
-    const ordem: StatusEquipamento[] = ['OPERACIONAL', 'EM_MANUTENCAO', 'PARADA'];
+    const ordem: StatusEquipamento[] = [
+      'OPERACIONAL',
+      'EM_MANUTENCAO',
+      'AGUARDANDO_LIBERACAO',
+      'EM_TESTE_OPERACIONAL',
+      'PARADA',
+    ];
     return ordem.map((s) => ({
       status: s,
       rotulo: ROTULO_STATUS_EQUIPAMENTO[s],

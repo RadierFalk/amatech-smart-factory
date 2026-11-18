@@ -53,10 +53,53 @@
           @if (podeAssumir()) {
             <button type="button" class="btn primario" [disabled]="ocupado()" (click)="assumir()">Assumir esta OS</button>
           }
+          @if (podePausarPeca()) {
+            <button type="button" class="btn" [disabled]="ocupado()" (click)="pausarPeca()">Pausar (Aguardar peça MRO)</button>
+          }
+          @if (podeRetomarPeca()) {
+            <button type="button" class="btn primario" [disabled]="ocupado()" (click)="retomar()">Retomar atendimento</button>
+          }
           @if (podeCancelar() && !cancelando()) {
             <button type="button" class="btn perigo" (click)="cancelando.set(true)">Cancelar OS</button>
           }
         </div>
+
+        @if (os.tempo_espera_peca_min) {
+          <p class="legenda">Tempo total em espera de peça MRO: {{ duracao(os.tempo_espera_peca_min) }}</p>
+        }
+
+        @if (os.status_chamado === 'AGUARDANDO_LIBERACAO') {
+          <div class="tryout">
+            <h3 class="titulo-secao">Validação Try-out pós-reparo</h3>
+            <p class="legenda">
+              Operação: {{ os.liberado_operacao_nome ?? 'Pendente' }} ·
+              Qualidade: {{ os.liberado_qualidade_nome ?? 'Pendente' }}
+            </p>
+            @if (podeValidarOperacao() || podeValidarQualidade()) {
+              <label class="campo">
+                <span>Observação do Try-out (opcional)</span>
+                <input [value]="obsTryout()" (input)="obsTryout.set($any($event.target).value)"
+                  placeholder="Ex.: Testes dimensionais e elétricos conformes" />
+              </label>
+              <div class="acoes">
+                @if (podeValidarOperacao()) {
+                  <button type="button" class="btn primario pequeno" [disabled]="ocupado()" (click)="validarTryout('OPERACAO', true)">
+                    Aprovar Try-out (Operação)
+                  </button>
+                }
+                @if (podeValidarQualidade()) {
+                  <button type="button" class="btn primario pequeno" [disabled]="ocupado()" (click)="validarTryout('QUALIDADE', true)">
+                    Aprovar Try-out (Qualidade)
+                  </button>
+                }
+                <button type="button" class="btn perigo pequeno" [disabled]="ocupado()"
+                  (click)="validarTryout(podeValidarQualidade() ? 'QUALIDADE' : 'OPERACAO', false)">
+                  Reprovar Try-out
+                </button>
+              </div>
+            }
+          </div>
+        }
 
         @if (cancelando()) {
           <form class="cancelar" [formGroup]="formCancelar" (ngSubmit)="cancelar()" novalidate>
@@ -99,6 +142,7 @@
             <div class="acoes">
               <button type="submit" class="btn primario" [disabled]="ocupado()">Concluir OS e liberar máquina</button>
               @if (podeMexerEmPecas()) {
+                <button type="button" class="btn" [disabled]="ocupado()" (click)="concluirTecnico()">Enviar p/ Try-out</button>
                 <button type="button" class="btn" [disabled]="ocupado()" (click)="salvarRascunho()">Salvar rascunho</button>
               }
             </div>
@@ -112,6 +156,22 @@
           <p class="legenda">
             {{ os.status_chamado === 'ABERTO' ? 'O laudo é registrado pelo técnico depois de assumir a OS.' : 'Sem laudo registrado.' }}
           </p>
+        }
+
+        @if (os.checklist_itens?.length) {
+          <h2 class="titulo-secao pecas-titulo">Checklist da Preventiva</h2>
+          <ul class="checklist-os">
+            @for (item of os.checklist_itens!; track item.id) {
+              <li>
+                <label>
+                  <input type="checkbox" [checked]="item.concluido" [disabled]="!podeEditar() || ocupado()"
+                    (change)="alternarChecklist(item.id, $any($event.target).checked)" />
+                  <span>{{ item.descricao_passo }}</span>
+                  @if (item.obrigatorio) { <am-etiqueta texto="Obrigatório" tom="atencao" /> }
+                </label>
+              </li>
+            }
+          </ul>
         }
 
         <h2 class="titulo-secao pecas-titulo">Peças trocadas</h2>

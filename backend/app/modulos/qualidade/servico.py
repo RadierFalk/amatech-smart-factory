@@ -158,12 +158,13 @@ class DadosOcorrencia:
     situacao_produto: SituacaoProduto
     status: StatusOcorrencia
     observacao: str
-    acao_realizada: str
-    estacao_id: int
-    tipo_defeito_id: int
-    equipamento_id: int
+    acao_realizada: str = ""
+    estacao_id: int = 0
+    tipo_defeito_id: int = 0
+    equipamento_id: int = 0
     producao_id: int | None = None  # notebook da Rastreabilidade (o normal)
     produto_id: int | None = None  # só para notebooks do histórico, sem produção
+    estacao_retorno_id: int | None = None
 
 
 @dataclass
@@ -199,11 +200,12 @@ def _validar(sessao: Session, dados: DadosOcorrencia, *, atual: Ocorrencia | Non
         raise ErroNegocio("Escolha o notebook.", status=422)
     exigir(Produto, "produto_id", "Produto")
     exigir(Estacao, "estacao_id", "Estação")
+    if dados.estacao_retorno_id is not None:
+        _referencia(sessao, Estacao, dados.estacao_retorno_id, "Estação de retorno", exigir_ativo=False)
     exigir(TipoDefeito, "tipo_defeito_id", "Tipo de defeito")
     exigir(Equipamento, "equipamento_id", "Máquina")
-    for campo, rotulo in (("observacao", "A observação"), ("acao_realizada", "A ação realizada")):
-        if not getattr(dados, campo).strip():
-            raise ErroNegocio(f"{rotulo} é obrigatória.", status=422)
+    if not dados.observacao.strip():
+        raise ErroNegocio("A observação é obrigatória.", status=422)
 
     quando = dados.ocorrida_em
     if quando.tzinfo is None:  # sem fuso: hora da fábrica
@@ -220,9 +222,10 @@ def _aplicar(oc: Ocorrencia, dados: DadosOcorrencia, quando: datetime) -> None:
     oc.situacao_produto = dados.situacao_produto.value
     oc.status = dados.status.value
     oc.observacao = dados.observacao.strip()
-    oc.acao_realizada = dados.acao_realizada.strip()
+    oc.acao_realizada = (dados.acao_realizada or "").strip()
     oc.produto_id = dados.produto_id
     oc.estacao_id = dados.estacao_id
+    oc.estacao_retorno_id = dados.estacao_retorno_id
     oc.tipo_defeito_id = dados.tipo_defeito_id
     oc.equipamento_id = dados.equipamento_id
 

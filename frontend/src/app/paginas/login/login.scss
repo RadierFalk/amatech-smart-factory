@@ -8,7 +8,7 @@
 
 .painel {
   width: 100%;
-  max-width: 420px;
+  max-width: 480px;
   display: grid;
   gap: var(--space-4);
 }
@@ -27,6 +27,32 @@
   gap: var(--space-2);
 }
 
+.demo-tour-btn {
+  display: grid;
+  gap: 4px;
+  text-align: left;
+  padding: var(--space-3);
+  border: 1px solid var(--led);
+  border-radius: var(--radius-md);
+  background: rgba(56, 189, 248, 0.1);
+  color: var(--on-noite);
+  font: inherit;
+  cursor: pointer;
+
+  strong { font-size: 14px; color: #fff; }
+  span:last-child { font-size: 12px; color: var(--on-noite-suave); line-height: 1.35; }
+  &:hover:not(:disabled) { background: rgba(56, 189, 248, 0.18); }
+  &:disabled { opacity: 0.6; cursor: not-allowed; }
+}
+
+.demo-tour-tag {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--led);
+  letter-spacing: 0.05em;
+}
+
 .demo-titulo {
   font-size: 11px;
   font-weight: 600;
@@ -37,7 +63,7 @@
 
 .demo-grade {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(115px, 1fr));
   gap: var(--space-2);
 }
 
@@ -54,6 +80,19 @@
 
   &:hover:not(:disabled) { border-color: var(--led); }
   .codigo { color: var(--on-noite-suave); font-size: 12px; }
+}
+
+.demo-sigla {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 11px;
+  color: var(--led);
+}
+
+.demo-rotulo {
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .demo-nota {

@@ -46,6 +46,21 @@ export const ROTAS_QUALIDADE: Routes = [
         loadComponent: () => import('./paginas/historico').then((m) => m.HistoricoQld),
       },
       {
+        path: 'reparo',
+        title: 'Bancada de Reparo e Reteste · QLD',
+        loadComponent: () => import('./paginas/bancada-reparo').then((m) => m.BancadaReparo),
+      },
+      {
+        path: 'mrb',
+        title: 'Comitê MRB (Quarentena 940) · QLD',
+        loadComponent: () => import('./paginas/mrb-comite').then((m) => m.MrbComite),
+      },
+      {
+        path: 'planos-acao',
+        title: 'Planos 8D e 5W2H · QLD',
+        loadComponent: () => import('./paginas/planos-acao').then((m) => m.PlanosAcao8d),
+      },
+      {
         path: 'cadastros',
         title: 'Cadastros · QLD',
         canMatch: [exigir('cadastros')],

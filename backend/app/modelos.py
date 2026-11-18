@@ -6,17 +6,28 @@ from app.modulos.alertas.modelos import Alerta, AlertaLido
 from app.modulos.auditoria import registro as _registro_auditoria  # noqa: F401 - liga a auditoria nos flushes
 from app.modulos.auditoria.modelos import RegistroAuditoria
 from app.modulos.dashboard.modelos import Limite, Meta, Perda, TipoPerda, Turno
-from app.modulos.manutencao.modelos import Chamado, ChamadoPeca, Equipamento, HistoricoStatus, Peca
-from app.modulos.qualidade.modelos import Estacao, Ocorrencia, Produto, TipoDefeito
+from app.modulos.manutencao.modelos import (
+    Chamado,
+    ChamadoChecklist,
+    ChamadoPeca,
+    ChecklistTPM,
+    Equipamento,
+    HistoricoStatus,
+    Peca,
+    PlanoItem,
+    PlanoPreventiva,
+)
+from app.modulos.qualidade.modelos import Acao5W2H, DecisaoMRB, Estacao, LaudoReparo, Ocorrencia, PlanoAcao, Produto, TipoDefeito
 from app.modulos.rastreabilidade.modelos import (
-    Baixa, Componente, Etapa, Modelo, ModeloComponente, NaoConformidade, Passagem, Producao, Solicitacao,
+    Baixa, Componente, Etapa, Modelo, ModeloComponente, NaoConformidade, OrdemProducao, Passagem, Producao, Solicitacao,
 )
 from app.modulos.usuarios.modelos import Usuario
 
 __all__ = [
-    "Chamado", "ChamadoPeca", "Equipamento", "Estacao", "HistoricoStatus", "Ocorrencia", "Peca", "Produto",
-    "TipoDefeito", "Usuario",
-    "Baixa", "Componente", "Etapa", "Modelo", "ModeloComponente", "NaoConformidade", "Passagem", "Producao",
+    "Chamado", "ChamadoChecklist", "ChamadoPeca", "ChecklistTPM", "Equipamento", "Estacao",
+    "HistoricoStatus", "Ocorrencia", "Peca", "PlanoItem", "PlanoPreventiva", "Produto",
+    "TipoDefeito", "Usuario", "LaudoReparo", "DecisaoMRB", "PlanoAcao", "Acao5W2H",
+    "Baixa", "Componente", "Etapa", "Modelo", "ModeloComponente", "NaoConformidade", "OrdemProducao", "Passagem", "Producao",
     "Solicitacao",
     "Limite", "Meta", "Perda", "TipoPerda", "Turno",
     "RegistroAuditoria", "Alerta", "AlertaLido",

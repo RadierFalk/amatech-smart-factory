@@ -1,0 +1,317 @@
+<div class="pagina">
+  <div class="pagina-topo">
+    <div>
+      <h1 class="titulo-tela">Kitting & Abastecimento de Linha</h1>
+      <p class="legenda">
+        Separação de kits de componentes no almoxarifado (ALM), confirmação de abastecimento na linha (ALI) e fila de picking de reparo.
+      </p>
+    </div>
+  </div>
+
+  <div aria-live="polite">
+    @if (aviso(); as m) { <div class="aviso sucesso" role="status">{{ m }}</div> }
+    @if (erro(); as m) { <div class="aviso erro" role="alert">{{ m }}</div> }
+  </div>
+
+  <nav class="grade-abas" role="tablist" aria-label="Abas de Kitting e Abastecimento">
+    <button type="button" role="tab" [class.ativa]="aba() === 'kitting'" (click)="trocarAba('kitting')">
+      Separar Kits de OP (ALM)
+      <span class="badge-contador">{{ opsKitting().length }}</span>
+    </button>
+    <button type="button" role="tab" [class.ativa]="aba() === 'abastecimento'" (click)="trocarAba('abastecimento')">
+      Confirmar Abastecimento (ALI)
+      <span class="badge-contador">{{ opsAbastecimento().length }}</span>
+    </button>
+    <button type="button" role="tab" [class.ativa]="aba() === 'picking'" (click)="trocarAba('picking')">
+      Fila de Picking / Reparo (US-ALM-04)
+      <span class="badge-contador">{{ solicitacoesPicking().length }}</span>
+    </button>
+  </nav>
+
+  <!-- Aba 1: Kitting de OP -->
+  @if (aba() === 'kitting') {
+    <section class="cartao">
+      <h2 class="titulo-secao">Ordens Aguardando Separação de Kit</h2>
+      <p class="legenda">
+        O Almoxarife deve informar o lote físico do insumo (ex.: carretéis SMT / componentes) para rastreabilidade fiscal LTAI/SUFRAMA.
+      </p>
+
+      <div class="tabela-rolagem">
+        @if (opsKitting().length) {
+          <table class="tabela">
+            <thead>
+              <tr>
+                <th scope="col">Código OP</th>
+                <th scope="col">Modelo</th>
+                <th scope="col" class="num">Meta</th>
+                <th scope="col">Faixa Serial</th>
+                <th scope="col">Data de Criação</th>
+                <th scope="col">Lote do Insumo (Obrigatório)</th>
+                <th scope="col"><span class="so-leitor">Ação</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (op of opsKitting(); track op.id) {
+                <tr>
+                  <td><span class="codigo">{{ op.codigo_op }}</span></td>
+                  <td>{{ op.modelo_nome }}</td>
+                  <td class="num">{{ op.quantidade_meta }}</td>
+                  <td class="codigo nowrap">
+                    {{ op.unidades[0]?.numero_serie }} ~ {{ op.unidades[op.unidades.length - 1]?.numero_serie }}
+                  </td>
+                  <td class="nowrap">{{ op.criada_em | date: 'dd/MM HH:mm' : fuso }}</td>
+                  <td>
+                    @if (podeKitting()) {
+                      <input
+                        class="lote-input"
+                        placeholder="Ex: LT-SMT-2026-01"
+                        [(ngModel)]="lotesOP[op.id]"
+                        [disabled]="ocupado()"
+                      />
+                    } @else {
+                      <span class="legenda">Acesso restrito ao Almoxarife</span>
+                    }
+                  </td>
+                  <td>
+                    @if (podeKitting()) {
+                      <button
+                        type="button"
+                        class="btn pequeno primario"
+                        [disabled]="ocupado() || !lotesOP[op.id]?.trim()"
+                        (click)="executarKitting(op)"
+                      >
+                        Separar Kit e Baixar Estoque
+                      </button>
+                    }
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        } @else if (opsKittingProcessadas().length) {
+          <table class="tabela">
+            <thead>
+              <tr>
+                <th scope="col">Código OP</th>
+                <th scope="col">Modelo</th>
+                <th scope="col" class="num">Meta</th>
+                <th scope="col">Faixa Serial</th>
+                <th scope="col">Lote / Setup Fiscal</th>
+                <th scope="col">Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (op of opsKittingProcessadas(); track op.id) {
+                <tr>
+                  <td><span class="codigo">{{ op.codigo_op }}</span></td>
+                  <td>{{ op.modelo_nome }}</td>
+                  <td class="num">{{ op.quantidade_meta }}</td>
+                  <td class="codigo nowrap">
+                    {{ op.unidades[0]?.numero_serie }} ~ {{ op.unidades[op.unidades.length - 1]?.numero_serie }}
+                  </td>
+                  <td>
+                    <input class="lote-input" readonly [value]="'ZFM-PPB-2026-L01'" aria-label="Lote separado" />
+                  </td>
+                  <td><am-etiqueta texto="Kit Separado · Estoque Baixado" tom="ok" /></td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        } @else {
+          <p class="legenda">Nenhuma ordem de produção aguardando separação de kit no momento.</p>
+        }
+      </div>
+    </section>
+  }
+
+  <!-- Aba 2: Confirmação de Abastecimento -->
+  @if (aba() === 'abastecimento') {
+    <section class="cartao">
+      <h2 class="titulo-secao">Ordens Aguardando Confirmação de Abastecimento na Linha</h2>
+      <p class="legenda">
+        O Alimentador de Linha confirma o recebimento físico do kit abastecido na linha, liberando a estação para Setup e FAI.
+      </p>
+
+      <div class="tabela-rolagem">
+        @if (opsAbastecimento().length) {
+          <table class="tabela">
+            <thead>
+              <tr>
+                <th scope="col">Código OP</th>
+                <th scope="col">Modelo</th>
+                <th scope="col" class="num">Meta</th>
+                <th scope="col">Faixa Serial</th>
+                <th scope="col">Kitted Em</th>
+                <th scope="col">Situação</th>
+                <th scope="col"><span class="so-leitor">Ação</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (op of opsAbastecimento(); track op.id) {
+                <tr>
+                  <td><span class="codigo">{{ op.codigo_op }}</span></td>
+                  <td>{{ op.modelo_nome }}</td>
+                  <td class="num">{{ op.quantidade_meta }}</td>
+                  <td class="codigo nowrap">
+                    {{ op.unidades[0]?.numero_serie }} ~ {{ op.unidades[op.unidades.length - 1]?.numero_serie }}
+                  </td>
+                  <td class="nowrap">{{ op.atualizada_em | date: 'dd/MM HH:mm' : fuso }}</td>
+                  <td><am-etiqueta texto="Kit Pronto no Almoxarifado" tom="atencao" /></td>
+                  <td>
+                    @if (podeAbastecer()) {
+                      <button
+                        type="button"
+                        class="btn pequeno primario"
+                        [disabled]="ocupado()"
+                        (click)="confirmarAbastecimento(op)"
+                      >
+                        Confirmar Abastecimento na Linha
+                      </button>
+                    } @else {
+                      <span class="legenda">Restrito ao Alimentador / Líder</span>
+                    }
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        } @else if (opsAbastecimentoProcessadas().length) {
+          <table class="tabela">
+            <thead>
+              <tr>
+                <th scope="col">Código OP</th>
+                <th scope="col">Modelo</th>
+                <th scope="col" class="num">Meta</th>
+                <th scope="col">Faixa Serial</th>
+                <th scope="col">Feeders / Linha</th>
+                <th scope="col">Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (op of opsAbastecimentoProcessadas(); track op.id) {
+                <tr>
+                  <td><span class="codigo">{{ op.codigo_op }}</span></td>
+                  <td>{{ op.modelo_nome }}</td>
+                  <td class="num">{{ op.quantidade_meta }}</td>
+                  <td class="codigo nowrap">
+                    {{ op.unidades[0]?.numero_serie }} ~ {{ op.unidades[op.unidades.length - 1]?.numero_serie }}
+                  </td>
+                  <td class="nowrap">{{ (op.data_abastecimento ?? op.atualizada_em) | date: 'dd/MM HH:mm' : fuso }}</td>
+                  <td><am-etiqueta texto="Abastecido na Linha (ALI) · Liberada Setup / FAI" tom="ok" /></td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        } @else {
+          <p class="legenda">Nenhuma ordem de produção aguardando abastecimento de linha no momento.</p>
+        }
+      </div>
+    </section>
+  }
+
+  <!-- Aba 3: Fila de Picking / Reparo (US-ALM-04) -->
+  @if (aba() === 'picking') {
+    <section class="cartao">
+      <h2 class="titulo-secao">Fila de Picking para Reposição e Reparo</h2>
+      <p class="legenda">
+        Atendimento de pedidos de componentes avulsos emitidos pela bancada de reparo ou perdas de linha.
+      </p>
+
+      <div class="tabela-rolagem">
+        @if (solicitacoesPicking().length) {
+          <table class="tabela">
+            <thead>
+              <tr>
+                <th scope="col">Nº</th>
+                <th scope="col">Notebook / Série</th>
+                <th scope="col">Componente</th>
+                <th scope="col" class="num">Pedida</th>
+                <th scope="col" class="num">Saldo</th>
+                <th scope="col" class="num">Estoque</th>
+                <th scope="col">Motivo</th>
+                <th scope="col">Lote Insumo</th>
+                <th scope="col">Origem Fiscal</th>
+                <th scope="col" class="num">Qtd Baixar</th>
+                <th scope="col"><span class="so-leitor">Ações</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (s of solicitacoesPicking(); track s.id) {
+                <tr>
+                  <td><span class="codigo">#{{ s.id }}</span></td>
+                  <td>
+                    @if (s.producao_id) {
+                      <a class="codigo" [routerLink]="['/rastreabilidade/producoes', s.producao_id]">{{ s.numero_serie }}</a>
+                    } @else {
+                      <span class="legenda">Avulso</span>
+                    }
+                  </td>
+                  <td><span class="codigo">{{ s.sku }}</span> {{ s.componente_nome }}</td>
+                  <td class="num">{{ s.quantidade }}</td>
+                  <td class="num">{{ s.quantidade - s.quantidade_baixada }}</td>
+                  <td class="num" [class.falta]="s.estoque < (s.quantidade - s.quantidade_baixada)">{{ s.estoque }}</td>
+                  <td><am-etiqueta [texto]="s.motivo_solicitacao ?? 'UNITARIA'" tom="info" /></td>
+
+                  <!-- Campos de Atendimento -->
+                  <td>
+                    <input
+                      class="lote-input"
+                      placeholder="Lote obrigatório"
+                      [(ngModel)]="obterDadosPicking(s).lote_insumo"
+                      [disabled]="ocupado() || !podeKitting()"
+                    />
+                  </td>
+                  <td>
+                    <select
+                      class="origem-select"
+                      [(ngModel)]="obterDadosPicking(s).origem_fiscal"
+                      [disabled]="ocupado() || !podeKitting()"
+                    >
+                      <option value="PPB_ZFM">PPB_ZFM</option>
+                      <option value="NACIONAL">NACIONAL</option>
+                      <option value="IMPORTADO">IMPORTADO</option>
+                    </select>
+                  </td>
+                  <td>
+                    <input
+                      type="number"
+                      class="qtd-input"
+                      min="1"
+                      [max]="s.quantidade - s.quantidade_baixada"
+                      [(ngModel)]="obterDadosPicking(s).quantidade"
+                      [disabled]="ocupado() || !podeKitting()"
+                    />
+                  </td>
+                  <td class="nowrap">
+                    @if (podeKitting()) {
+                      <button
+                        type="button"
+                        class="btn pequeno primario"
+                        [disabled]="ocupado() || !obterDadosPicking(s).lote_insumo.trim()"
+                        (click)="baixarPicking(s)"
+                      >
+                        Baixar
+                      </button>
+                      <button
+                        type="button"
+                        class="btn pequeno perigo"
+                        [disabled]="ocupado()"
+                        (click)="recusarPicking(s)"
+                      >
+                        Recusar
+                      </button>
+                    } @else {
+                      <span class="legenda">Restrito ao ALM</span>
+                    }
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        } @else {
+          <p class="legenda">Nenhuma solicitação de reposição ou reparo pendente na fila de picking.</p>
+        }
+      </div>
+    </section>
+  }
+</div>

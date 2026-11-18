@@ -49,6 +49,12 @@
   <button type="button" class="item sair" (click)="auth.sair()">Encerrar sessão</button>
 </nav>
 
-<main id="conteudo" class="conteudo" tabindex="-1">
-  <router-outlet />
-</main>
+<div class="area-trabalho">
+  <header class="barra-topo">
+    <am-seletor-persona />
+  </header>
+
+  <main id="conteudo" class="conteudo" tabindex="-1">
+    <router-outlet />
+  </main>
+</div>

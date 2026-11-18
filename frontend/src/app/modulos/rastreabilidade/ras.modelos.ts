@@ -1,7 +1,114 @@
 /** Contratos de /api/ras (espelham backend/app/modulos/rastreabilidade/esquemas.py) e rótulos de tela. */
 import { Tom } from '../../shared/etiqueta';
 
+export const FUSO_FABRICA = '-0400';
+
 export type StatusSolicitacao = 'PENDENTE' | 'PARCIAL' | 'ATENDIDA' | 'CANCELADA';
+
+export type StatusOP =
+  | 'PLANEJADA'
+  | 'AGUARDANDO_KITTING'
+  | 'AGUARDANDO_ABASTECIMENTO'
+  | 'LIBERADA_SETUP'
+  | 'EM_PRODUCAO'
+  | 'CONCLUIDA'
+  | 'CANCELADA';
+
+export const ROTULO_OP: Record<StatusOP, string> = {
+  PLANEJADA: 'Planejada',
+  AGUARDANDO_KITTING: 'Aguardando Kitting (ALM)',
+  AGUARDANDO_ABASTECIMENTO: 'Aguardando Abastecimento (ALI)',
+  LIBERADA_SETUP: 'Liberada para Setup / FAI',
+  EM_PRODUCAO: 'Em Produção',
+  CONCLUIDA: 'Concluída',
+  CANCELADA: 'Cancelada',
+};
+
+export const TOM_OP: Record<StatusOP, Tom> = {
+  PLANEJADA: 'neutro',
+  AGUARDANDO_KITTING: 'atencao',
+  AGUARDANDO_ABASTECIMENTO: 'info',
+  LIBERADA_SETUP: 'atencao',
+  EM_PRODUCAO: 'ok',
+  CONCLUIDA: 'ok',
+  CANCELADA: 'critico',
+};
+
+export type OrigemFiscal = 'PPB_ZFM' | 'NACIONAL' | 'IMPORTADO';
+
+export type MotivoSolicitacao = 'KITTING_OP' | 'REPOSICAO_PERDA_LINHA' | 'REPOSICAO_REPARO' | 'UNITARIA';
+
+export interface ItemCTB {
+  componente_id: number;
+  sku: string;
+  nome: string;
+  quantidade_unitaria: number;
+  quantidade_necessaria: number;
+  estoque_atual: number;
+  disponivel: boolean;
+  deficit: number;
+  subconjunto_ppb: boolean;
+  origem_fiscal: string;
+}
+
+export interface CTBResposta {
+  aprovado: boolean;
+  modelo_id: number;
+  modelo_codigo: string;
+  modelo_nome: string;
+  quantidade: number;
+  percentual_ppb: number;
+  itens: ItemCTB[];
+  gargalos: string[];
+}
+
+export interface UnidadeSerialSaida {
+  id: number;
+  numero_serie: string;
+}
+
+export interface OrdemProducao {
+  id: number;
+  codigo_op: string;
+  modelo_id: number;
+  modelo_nome: string | null;
+  modelo_codigo: string | null;
+  quantidade_meta: number;
+  status_op: StatusOP;
+  ctb_aprovado: boolean;
+  data_planejada: string | null;
+  data_abastecimento: string | null;
+  confirmado_alimentador_por_id: number | null;
+  data_fai: string | null;
+  fai_aprovado_por_id: number | null;
+  turno_id: number | null;
+  criado_por_id: number | null;
+  unidades: UnidadeSerialSaida[];
+  criada_em: string;
+  atualizada_em: string;
+}
+
+export interface OrdemProducaoCriar {
+  modelo_id: number;
+  quantidade_meta: number;
+  data_planejada?: string | null;
+  turno_id?: number | null;
+  codigo_op?: string | null;
+}
+
+export interface KittingEntrada {
+  lote_insumo: string;
+}
+
+export interface BaixarSolicitacaoEntrada {
+  quantidade: number;
+  lote_insumo: string;
+  origem_fiscal?: string | null;
+}
+
+export interface RecusarSolicitacaoEntrada {
+  motivo_recusa: string;
+}
 
 export interface PermissoesRas {
   producao: boolean;
@@ -75,6 +182,10 @@ export interface Producao {
   criado_por_nome: string;
   iniciada_em: string;
   atualizada_em: string;
+  ordem_producao_id?: number | null;
+  qtd_retrabalhos?: number;
+  aprovado_primeira_vez?: boolean;
+  golden_sample?: boolean;
 }
 
 export interface Passagem {
@@ -98,8 +209,9 @@ export interface NaoConformidade {
 
 export interface Solicitacao {
   id: number;
-  producao_id: number;
-  numero_serie: string;
+  producao_id: number | null;
+  numero_serie: string | null;
+  ordem_producao_id?: number | null;
   componente_id: number;
   componente_nome: string;
   sku: string;
@@ -107,6 +219,10 @@ export interface Solicitacao {
   quantidade: number;
   quantidade_baixada: number;
   status: StatusSolicitacao;
+  motivo_solicitacao?: string;
+  motivo_recusa?: string | null;
+  lote_insumo?: string | null;
+  origem_fiscal?: string | null;
   solicitante_nome: string;
   criada_em: string;
 }
@@ -114,10 +230,12 @@ export interface Solicitacao {
 export interface Baixa {
   id: number;
   solicitacao_id: number;
-  numero_serie: string;
+  numero_serie: string | null;
   componente_nome: string;
   sku: string;
   quantidade: number;
+  lote_insumo?: string | null;
+  origem_fiscal?: string | null;
   usuario_nome: string;
   registrada_em: string;
 }

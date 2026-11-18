@@ -38,7 +38,19 @@ def test_me_e_modulos_por_persona(cliente, criar_usuario, token_de):
     h = token_de("TEC-2001")
     assert cliente.get("/api/auth/me", headers=h).json()["perfil"] == "Técnico de Manutenção"
     siglas = {m["sigla"] for m in cliente.get("/api/auth/modulos", headers=h).json()}
-    assert siglas == {"MNT", "DSH"}
+    assert siglas == {"QLD", "MNT", "DSH"}
+
+    criar_usuario("PCP-0001", Perfil.PCPM)
+    h_pcp = token_de("PCP-0001")
+    assert cliente.get("/api/auth/me", headers=h_pcp).json()["perfil"] == "Analista de PCPM"
+    siglas_pcp = {m["sigla"] for m in cliente.get("/api/auth/modulos", headers=h_pcp).json()}
+    assert siglas_pcp == {"RAS", "DSH"}
+
+    criar_usuario("ALI-0001", Perfil.ALIMENTADOR)
+    h_ali = token_de("ALI-0001")
+    assert cliente.get("/api/auth/me", headers=h_ali).json()["perfil"] == "Alimentador de Linha"
+    siglas_ali = {m["sigla"] for m in cliente.get("/api/auth/modulos", headers=h_ali).json()}
+    assert siglas_ali == {"RAS"}
 
 
 def test_sem_token_e_token_invalido_dao_401(cliente):
@@ -98,3 +110,46 @@ def test_administrador_nao_se_desativa(cliente, criar_usuario, token_de):
     adm = criar_usuario("ADM-0001", Perfil.ADMINISTRADOR)
     r = cliente.patch(f"/api/usuarios/{adm.id}", headers=token_de("ADM-0001"), json={"ativo": False})
     assert r.status_code == 409
+
+
+def test_criacao_usuario_novas_personas_gera_prefixos_corretos(cliente, criar_usuario, token_de):
+    criar_usuario("ADM-0001", Perfil.ADMINISTRADOR)
+    h = token_de("ADM-0001")
+    novas = [
+        ("Analista de PCPM", "PCP-0001"),
+        ("Alimentador de Linha", "ALI-0001"),
+        ("Líder de Produção", "LID-0001"),
+        ("Técnico de Reparo", "REP-0001"),
+        ("Engenheiro de Processo e Qualidade", "ENG-0001"),
+    ]
+    for perfil, mat_esperada in novas:
+        r = cliente.post("/api/usuarios", headers=h, json={"nome": "Colaborador", "perfil": perfil, "senha": "senha-forte-1"})
+        assert r.status_code == 201, r.text
+        assert r.json()["matricula"] == mat_esperada
+
+
+def test_login_e_modulos_para_todas_as_11_personas(cliente, base_usuarios, token_de):
+    from app.core.rbac import modulos_do_perfil
+
+    for mat, usuario in base_usuarios.items():
+        h = token_de(mat)
+        me = cliente.get("/api/auth/me", headers=h)
+        assert me.status_code == 200, f"Falha no me para {mat}"
+        assert me.json()["matricula"] == mat
+        assert me.json()["perfil"] == usuario.perfil
+
+        modulos_resp = cliente.get("/api/auth/modulos", headers=h)
+        assert modulos_resp.status_code == 200, f"Falha no modulos para {mat}"
+        siglas = {m["sigla"] for m in modulos_resp.json()}
+        esperadas = {m.sigla for m in modulos_do_perfil(usuario.perfil)}
+        assert siglas == esperadas, f"Módulos divergentes para {mat}: {siglas} != {esperadas}"
+
+
+def test_acesso_negado_ao_modulo_usuarios_para_todas_as_10_personas_nao_admin(cliente, base_usuarios, token_de):
+    for mat in base_usuarios:
+        if mat == "ADM-0001":
+            continue
+        r = cliente.get("/api/usuarios", headers=token_de(mat))
+        assert r.status_code == 403, f"Esperado 403 para {mat}, obteve {r.status_code}"
+
+

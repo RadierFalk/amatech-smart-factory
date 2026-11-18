@@ -1,6 +1,7 @@
 """Contratos de entrada e saída da API de Manutenção (/api/mnt)."""
 from datetime import datetime
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -11,9 +12,19 @@ from app.modulos.manutencao.constantes import (
     Prioridade,
     StatusChamado,
     StatusEquipamento,
+    StatusTPM,
     TipoManutencao,
 )
-from app.modulos.manutencao.modelos import Chamado, Equipamento, HistoricoStatus, Peca
+from app.modulos.manutencao.modelos import (
+    Chamado,
+    ChamadoChecklist,
+    ChecklistTPM,
+    Equipamento,
+    HistoricoStatus,
+    Peca,
+    PlanoItem,
+    PlanoPreventiva,
+)
 
 # ---------------------------------------------------------------- entrada
 
@@ -73,12 +84,59 @@ class PecaCriar(BaseModel):
     codigo_peca: str = Field(min_length=1, max_length=50)
     nome: str = Field(min_length=1, max_length=100)
     unidade_medida: str = Field(default="UN", min_length=1, max_length=10)
+    estoque_atual: Decimal | None = Field(default=None, ge=0, max_digits=10, decimal_places=2)
+    estoque_minimo: Decimal | None = Field(default=None, ge=0, max_digits=10, decimal_places=2)
 
 
 class PecaAlterar(BaseModel):
     nome: str | None = Field(default=None, min_length=1, max_length=100)
     unidade_medida: str | None = Field(default=None, min_length=1, max_length=10)
+    estoque_atual: Decimal | None = Field(default=None, ge=0, max_digits=10, decimal_places=2)
+    estoque_minimo: Decimal | None = Field(default=None, ge=0, max_digits=10, decimal_places=2)
     ativo: bool | None = None
+
+
+class PecaRepor(BaseModel):
+    quantidade: Decimal = Field(gt=0, max_digits=10, decimal_places=2)
+
+
+class PausarPecaEntrada(BaseModel):
+    observacao: str | None = Field(default=None, max_length=1000)
+
+
+class ValidarLiberacaoEntrada(BaseModel):
+    perfil_validacao: Literal["OPERACAO", "QUALIDADE"]
+    aprovado: bool
+    observacao: str | None = Field(default=None, max_length=1000)
+
+
+class PlanoItemCriar(BaseModel):
+    ordem: int = Field(default=1, ge=1)
+    descricao_passo: str = Field(min_length=2, max_length=300)
+    obrigatorio: bool = True
+
+
+class PlanoPreventivaCriar(BaseModel):
+    equipamento_id: int
+    nome: str = Field(min_length=2, max_length=160)
+    periodicidade_dias: int = Field(default=30, ge=1, le=3650)
+    limite_ciclos: int | None = Field(default=None, ge=1)
+    itens: list[PlanoItemCriar] = Field(default_factory=list)
+
+
+class ChecklistResponderEntrada(BaseModel):
+    concluido: bool
+    observacao: str | None = Field(default=None, max_length=500)
+
+
+class TpmRegistrarEntrada(BaseModel):
+    estacao_id: int
+    equipamento_id: int | None = None
+    pulseira_esd_ok: bool
+    aterramento_bancada_ok: bool
+    organizacao_5s_ok: bool
+    instrumentos_calibrados_ok: bool
+    observacao: str | None = Field(default=None, max_length=500)
 
 
 # ---------------------------------------------------------------- saída
@@ -89,11 +147,25 @@ class PecaSaida(BaseModel):
     codigo_peca: str
     nome: str
     unidade_medida: str
+    estoque_atual: float
+    estoque_minimo: float
+    estoque_baixo: bool
     ativo: bool
 
     @classmethod
     def de(cls, p: Peca) -> "PecaSaida":
-        return cls(id=p.id, codigo_peca=p.codigo_peca, nome=p.nome, unidade_medida=p.unidade_medida, ativo=p.ativo)
+        atual = float(p.estoque_atual or 0)
+        minimo = float(p.estoque_minimo or 0)
+        return cls(
+            id=p.id,
+            codigo_peca=p.codigo_peca,
+            nome=p.nome,
+            unidade_medida=p.unidade_medida,
+            estoque_atual=atual,
+            estoque_minimo=minimo,
+            estoque_baixo=atual <= minimo,
+            ativo=p.ativo,
+        )
 
 
 class PecaTrocadaSaida(BaseModel):
@@ -103,6 +175,113 @@ class PecaTrocadaSaida(BaseModel):
     nome: str
     unidade_medida: str
     quantidade: float
+
+
+class ChecklistItemSaida(BaseModel):
+    id: int
+    plano_item_id: int | None
+    descricao_passo: str
+    obrigatorio: bool
+    concluido: bool
+    observacao: str | None
+    preenchido_por_nome: str | None
+    preenchido_em: datetime | None
+
+    @classmethod
+    def de(cls, item: ChamadoChecklist) -> "ChecklistItemSaida":
+        return cls(
+            id=item.id,
+            plano_item_id=item.plano_item_id,
+            descricao_passo=item.descricao_passo,
+            obrigatorio=item.obrigatorio,
+            concluido=item.concluido,
+            observacao=item.observacao,
+            preenchido_por_nome=item.preenchido_por.nome if item.preenchido_por else None,
+            preenchido_em=tempo.utc(item.preenchido_em),
+        )
+
+
+class PlanoItemSaida(BaseModel):
+    id: int
+    ordem: int
+    descricao_passo: str
+    obrigatorio: bool
+
+    @classmethod
+    def de(cls, item: PlanoItem) -> "PlanoItemSaida":
+        return cls(id=item.id, ordem=item.ordem, descricao_passo=item.descricao_passo, obrigatorio=item.obrigatorio)
+
+
+class PlanoPreventivaSaida(BaseModel):
+    id: int
+    equipamento_id: int
+    equipamento_tag: str
+    equipamento_nome: str
+    nome: str
+    periodicidade_dias: int
+    limite_ciclos: int | None
+    ciclos_atuais: int
+    ultima_execucao_em: datetime | None
+    proxima_execucao_em: datetime
+    vencido: bool
+    ativo: bool
+    itens: list[PlanoItemSaida]
+
+    @classmethod
+    def de(cls, p: PlanoPreventiva) -> "PlanoPreventivaSaida":
+        agora = tempo.agora()
+        prox = tempo.utc(p.proxima_execucao_em)
+        return cls(
+            id=p.id,
+            equipamento_id=p.equipamento_id,
+            equipamento_tag=p.equipamento.codigo_tag,
+            equipamento_nome=p.equipamento.nome,
+            nome=p.nome,
+            periodicidade_dias=p.periodicidade_dias,
+            limite_ciclos=p.limite_ciclos,
+            ciclos_atuais=p.ciclos_atuais,
+            ultima_execucao_em=tempo.utc(p.ultima_execucao_em),
+            proxima_execucao_em=prox,
+            vencido=prox <= agora,
+            ativo=p.ativo,
+            itens=[PlanoItemSaida.de(i) for i in p.itens],
+        )
+
+
+class TpmSaida(BaseModel):
+    id: int
+    estacao_id: int
+    equipamento_id: int | None
+    equipamento_tag: str | None
+    operador_id: int
+    operador_nome: str
+    pulseira_esd_ok: bool
+    aterramento_bancada_ok: bool
+    organizacao_5s_ok: bool
+    instrumentos_calibrados_ok: bool
+    observacao: str | None
+    status: StatusTPM
+    chamado_gerado_id: int | None
+    registrado_em: datetime
+
+    @classmethod
+    def de(cls, r: ChecklistTPM) -> "TpmSaida":
+        return cls(
+            id=r.id,
+            estacao_id=r.estacao_id,
+            equipamento_id=r.equipamento_id,
+            equipamento_tag=r.equipamento.codigo_tag if r.equipamento else None,
+            operador_id=r.operador_id,
+            operador_nome=r.operador.nome,
+            pulseira_esd_ok=r.pulseira_esd_ok,
+            aterramento_bancada_ok=r.aterramento_bancada_ok,
+            organizacao_5s_ok=r.organizacao_5s_ok,
+            instrumentos_calibrados_ok=r.instrumentos_calibrados_ok,
+            observacao=r.observacao,
+            status=r.status,
+            chamado_gerado_id=r.chamado_gerado_id,
+            registrado_em=tempo.utc(r.registrado_em),
+        )
 
 
 class ChamadoSaida(BaseModel):
@@ -126,13 +305,25 @@ class ChamadoSaida(BaseModel):
     tecnico_nome: str | None
     data_hora_abertura: datetime
     data_hora_inicio_atendimento: datetime | None
+    data_hora_conclusao_tecnica: datetime | None = None
     data_hora_fim_atendimento: datetime | None
     downtime_minutos: int | None
+    pausado_peca_em: datetime | None = None
+    tempo_espera_peca_min: float = 0.0
+    liberado_operacao_por_id: int | None = None
+    liberado_operacao_nome: str | None = None
+    liberado_operacao_em: datetime | None = None
+    liberado_qualidade_por_id: int | None = None
+    liberado_qualidade_nome: str | None = None
+    liberado_qualidade_em: datetime | None = None
+    observacao_liberacao: str | None = None
+    plano_preventiva_id: int | None = None
     minutos_desde_abertura: int | None = Field(description="Só em OS ativa: tempo de espera/parada até agora")
     minutos_em_atendimento: int | None = Field(description="Só em OS em andamento: tempo desde que o técnico assumiu")
     origem_sistema: str | None
     id_externo: str | None
     pecas: list[PecaTrocadaSaida]
+    checklist_itens: list[ChecklistItemSaida] = Field(default_factory=list)
 
     @classmethod
     def de(cls, c: Chamado) -> "ChamadoSaida":
@@ -159,8 +350,19 @@ class ChamadoSaida(BaseModel):
             tecnico_nome=c.tecnico.nome if c.tecnico else None,
             data_hora_abertura=tempo.utc(c.data_hora_abertura),
             data_hora_inicio_atendimento=tempo.utc(c.data_hora_inicio_atendimento),
+            data_hora_conclusao_tecnica=tempo.utc(c.data_hora_conclusao_tecnica),
             data_hora_fim_atendimento=tempo.utc(c.data_hora_fim_atendimento),
             downtime_minutos=c.downtime_minutos,
+            pausado_peca_em=tempo.utc(c.pausado_peca_em),
+            tempo_espera_peca_min=float(c.tempo_espera_peca_min or 0),
+            liberado_operacao_por_id=c.liberado_operacao_por_id,
+            liberado_operacao_nome=c.liberado_operacao.nome if c.liberado_operacao else None,
+            liberado_operacao_em=tempo.utc(c.liberado_operacao_em),
+            liberado_qualidade_por_id=c.liberado_qualidade_por_id,
+            liberado_qualidade_nome=c.liberado_qualidade.nome if c.liberado_qualidade else None,
+            liberado_qualidade_em=tempo.utc(c.liberado_qualidade_em),
+            observacao_liberacao=c.observacao_liberacao,
+            plano_preventiva_id=c.plano_preventiva_id,
             minutos_desde_abertura=tempo.minutos_entre(c.data_hora_abertura, agora) if ativo else None,
             minutos_em_atendimento=(
                 tempo.minutos_entre(c.data_hora_inicio_atendimento, agora)
@@ -180,6 +382,7 @@ class ChamadoSaida(BaseModel):
                 )
                 for i in c.pecas
             ],
+            checklist_itens=[ChecklistItemSaida.de(i) for i in c.checklist_itens],
         )
 
 

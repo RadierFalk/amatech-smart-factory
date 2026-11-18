@@ -23,11 +23,18 @@ from app.core import tempo
 from app.core.rbac import Perfil
 from app.modulos.alertas.modelos import Alerta, AlertaLido
 from app.modulos.manutencao.constantes import Prioridade, StatusChamado, StatusEquipamento
-from app.modulos.manutencao.modelos import Chamado
-from app.modulos.qualidade.constantes import ROTULOS_STATUS, Classificacao, StatusOcorrencia
-from app.modulos.qualidade.modelos import Ocorrencia
-from app.modulos.rastreabilidade.constantes import SOLICITACAO_ABERTA
-from app.modulos.rastreabilidade.modelos import Componente, Solicitacao
+from app.modulos.manutencao.modelos import Chamado, Peca, PlanoPreventiva
+from app.modulos.qualidade.constantes import (
+    ROTULOS_STATUS,
+    Classificacao,
+    DisposicaoOcorrencia,
+    StatusAcao5W2H,
+    StatusOcorrencia,
+    StatusPlanoAcao,
+)
+from app.modulos.qualidade.modelos import Acao5W2H, Ocorrencia, PlanoAcao
+from app.modulos.rastreabilidade.constantes import SOLICITACAO_ABERTA, StatusOP
+from app.modulos.rastreabilidade.modelos import Componente, OrdemProducao, Solicitacao
 from app.modulos.usuarios.modelos import Usuario
 
 P = Perfil
@@ -93,6 +100,95 @@ def situacoes_abertas(sessao: Session) -> dict[str, Situacao]:
             "OCORRENCIA_CRITICA", "QLD", f"Ocorrência crítica #{o.id}: {o.tipo_defeito.nome}",
             f"{o.produto.numero_serie} · {o.estacao.nome} · {ROTULOS_STATUS[StatusOcorrencia(o.status)]}"[:300],
             "/qualidade/historico", (P.INSPETOR, P.SUPERVISOR, P.ADMINISTRADOR))
+
+    # --- Novos alertas do fluxo integrado PIM / SUFRAMA (Fases 2-4) ---
+    for op in sessao.scalars(
+        select(OrdemProducao).where(
+            OrdemProducao.status_op.in_([StatusOP.AGUARDANDO_KITTING.value, StatusOP.LIBERADA_SETUP.value])
+        )
+    ).unique():
+        if op.status_op == StatusOP.AGUARDANDO_KITTING.value:
+            abertas[f"op_kitting:{op.id}"] = Situacao(
+                "OP_AGUARDANDO_KITTING", "RAS", f"OP {op.codigo_op} aguardando kitting",
+                f"Modelo {op.modelo.codigo} · Meta {op.quantidade_meta} un · Separar kit no almoxarifado"[:300],
+                "/rastreabilidade/ordens", (P.ALMOXARIFE, P.PCPM, P.SUPERVISOR, P.ADMINISTRADOR))
+        elif op.status_op == StatusOP.LIBERADA_SETUP.value:
+            abertas[f"op_fai:{op.id}"] = Situacao(
+                "LINHA_SEM_FAI", "QLD", f"OP {op.codigo_op} aguardando FAI",
+                f"Abastecimento concluído para {op.modelo.codigo} · Liberar Inspeção de Primeira Peça"[:300],
+                "/rastreabilidade/ordens", (P.INSPETOR, P.ENGENHEIRO, P.LIDER, P.SUPERVISOR, P.ADMINISTRADOR))
+
+    disps_alerta = [
+        DisposicaoOcorrencia.AGUARDANDO_COMPONENTE.value,
+        DisposicaoOcorrencia.RETRABALHADO_RETESTE.value,
+        DisposicaoOcorrencia.AGUARDANDO_MRB.value,
+    ]
+    for o in sessao.scalars(
+        select(Ocorrencia).where(Ocorrencia.oculta.is_(False), Ocorrencia.disposicao.in_(disps_alerta))
+    ):
+        if o.disposicao == DisposicaoOcorrencia.AGUARDANDO_COMPONENTE.value:
+            abertas[f"reparo_comp:{o.id}"] = Situacao(
+                "REPARO_AGUARDANDO_COMPONENTE", "RAS",
+                f"Reparo #{o.id} aguardando componente ({o.produto.numero_serie})",
+                f"Defeito: {o.tipo_defeito.nome} · Bancada aguarda baixa no almoxarifado"[:300],
+                "/rastreabilidade/materiais", (P.ALMOXARIFE, P.REPARADOR, P.SUPERVISOR, P.ADMINISTRADOR))
+        elif o.disposicao == DisposicaoOcorrencia.RETRABALHADO_RETESTE.value:
+            abertas[f"reteste:{o.id}"] = Situacao(
+                "PRODUTO_AGUARDANDO_RETESTE", "QLD",
+                f"Produto {o.produto.numero_serie} aguardando reteste",
+                f"Ocorrência #{o.id} ({o.tipo_defeito.nome}) retrabalhada e pronta para inspeção"[:300],
+                "/qualidade/reparo", (P.INSPETOR, P.SUPERVISOR, P.ADMINISTRADOR))
+        elif o.disposicao == DisposicaoOcorrencia.AGUARDANDO_MRB.value:
+            abertas[f"mrb:{o.id}"] = Situacao(
+                "ITEM_AGUARDANDO_MRB", "QLD",
+                f"Quarentena MRB: {o.produto.numero_serie}",
+                f"Ocorrência #{o.id} · {o.tipo_defeito.nome} aguardando decisão de Engenharia/Qualidade"[:300],
+                "/qualidade/mrb", (P.INSPETOR, P.ENGENHEIRO, P.SUPERVISOR, P.ADMINISTRADOR))
+
+    for c in sessao.scalars(
+        select(Chamado).join(Chamado.equipamento).where(Chamado.status_chamado == StatusChamado.AGUARDANDO_LIBERACAO.value)
+    ):
+        abertas[f"tryout:{c.id}"] = Situacao(
+            "MAQUINA_AGUARDANDO_LIBERACAO", "MNT",
+            f"OS #{c.id} ({c.equipamento.codigo_tag}) aguardando Try-out",
+            f"Intervenção técnica concluída em {c.equipamento.nome} · Validar liberação Operação e Qualidade"[:300],
+            f"/manutencao/ordens/{c.id}", (P.OPERADOR, P.LIDER, P.INSPETOR, P.SUPERVISOR, P.ADMINISTRADOR))
+
+    for p in sessao.scalars(
+        select(Peca).where(Peca.ativo.is_(True), Peca.estoque_atual <= Peca.estoque_minimo)
+    ):
+        abertas[f"mro_baixo:{p.id}"] = Situacao(
+            "ESTOQUE_MRO_BAIXO", "MNT",
+            f"Estoque MRO crítico: {p.codigo_peca}",
+            f"{p.estoque_atual} {p.unidade_medida} em estoque (mínimo {p.estoque_minimo}) · {p.nome}"[:300],
+            "/manutencao/cadastros", (P.TECNICO, P.ALMOXARIFE, P.SUPERVISOR, P.ADMINISTRADOR))
+
+    for pl in sessao.scalars(select(PlanoPreventiva).where(PlanoPreventiva.ativo.is_(True))).unique():
+        if tempo.utc(pl.proxima_execucao_em) <= agora:
+            abertas[f"prev_vencida:{pl.id}"] = Situacao(
+                "PREVENTIVA_VENCIDA", "MNT",
+                f"Preventiva vencida: {pl.equipamento.codigo_tag}",
+                f"Plano '{pl.nome}' venceu em {_hora(pl.proxima_execucao_em)}"[:300],
+                "/manutencao/preventivas", (P.TECNICO, P.SUPERVISOR, P.ADMINISTRADOR))
+
+    for pa in sessao.scalars(
+        select(PlanoAcao).where(PlanoAcao.status != StatusPlanoAcao.CONCLUIDO_EFICAZ.value)
+    ).unique():
+        atrasada = next(
+            (
+                a
+                for a in pa.acoes
+                if a.status != StatusAcao5W2H.CONCLUIDA.value and a.quando is not None and tempo.utc(a.quando) < agora
+            ),
+            None,
+        )
+        if atrasada is not None:
+            abertas[f"plano_8d:{pa.id}"] = Situacao(
+                "PLANO_ACAO_ATRASADO", "QLD",
+                f"Plano 8D #{pa.id} com ação 5W2H atrasada",
+                f"Ação '{atrasada.o_que}' venceu em {_hora(atrasada.quando)}"[:300],
+                "/qualidade/planos-acao", (P.ENGENHEIRO, P.INSPETOR, P.SUPERVISOR, P.ADMINISTRADOR))
+
     return abertas
 
 

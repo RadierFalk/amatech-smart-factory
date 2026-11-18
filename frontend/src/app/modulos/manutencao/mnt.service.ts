@@ -13,9 +13,11 @@ import {
   OpcoesMnt,
   Peca,
   PermissoesMnt,
+  PlanoPreventiva,
   Prioridade,
   StatusChamado,
   TipoManutencao,
+  TpmRegistro,
 } from './mnt.modelos';
 
 export interface FiltroChamados {
@@ -81,12 +83,25 @@ export class MntService {
     return this.http.get<Peca[]>(`${this.base}/pecas`, { params });
   }
 
-  criarPeca(dados: { codigo_peca: string; nome: string; unidade_medida: string }) {
+  criarPeca(dados: {
+    codigo_peca: string;
+    nome: string;
+    unidade_medida: string;
+    estoque_atual?: number;
+    estoque_minimo?: number;
+  }) {
     return this.http.post<Peca>(`${this.base}/pecas`, dados);
   }
 
-  alterarPeca(id: number, dados: Partial<Pick<Peca, 'nome' | 'unidade_medida' | 'ativo'>>) {
+  alterarPeca(
+    id: number,
+    dados: Partial<Pick<Peca, 'nome' | 'unidade_medida' | 'ativo' | 'estoque_atual' | 'estoque_minimo'>>,
+  ) {
     return this.http.patch<Peca>(`${this.base}/pecas/${id}`, dados);
+  }
+
+  reporPeca(id: number, quantidade: number) {
+    return this.http.post<Peca>(`${this.base}/pecas/${id}/repor`, { quantidade });
   }
 
   // ---- chamados
@@ -139,6 +154,73 @@ export class MntService {
 
   cancelar(id: number, motivo: string) {
     return this.http.post<Chamado>(`${this.base}/chamados/${id}/cancelar`, { motivo });
+  }
+
+  // ---- Fase 4: Try-out, Espera de peça MRO, Planos de Preventiva com Checklist e TPM 1º Escalão
+  aguardarPeca(id: number, observacao?: string | null) {
+    return this.http.post<Chamado>(`${this.base}/chamados/${id}/aguardar-peca`, { observacao: observacao || null });
+  }
+
+  retomarAtendimento(id: number) {
+    return this.http.post<Chamado>(`${this.base}/chamados/${id}/retomar`, {});
+  }
+
+  concluirTecnico(id: number, dados: { diagnostico_tecnico: string; causa_raiz: string; tipo_manutencao: TipoManutencao }) {
+    return this.http.post<Chamado>(`${this.base}/chamados/${id}/concluir-tecnico`, dados);
+  }
+
+  validarLiberacao(
+    id: number,
+    dados: { perfil_validacao: 'OPERACAO' | 'QUALIDADE'; aprovado: boolean; observacao?: string | null },
+  ) {
+    return this.http.post<Chamado>(`${this.base}/chamados/${id}/validar-liberacao`, dados);
+  }
+
+  marcarChecklist(id: number, itemId: number, concluido: boolean, observacao?: string | null) {
+    return this.http.put<Chamado>(`${this.base}/chamados/${id}/checklist/${itemId}`, {
+      concluido,
+      observacao: observacao || null,
+    });
+  }
+
+  planosPreventiva(equipamentoId?: number | null): Observable<PlanoPreventiva[]> {
+    const params = equipamentoId ? new HttpParams().set('equipamento_id', equipamentoId) : undefined;
+    return this.http.get<PlanoPreventiva[]>(`${this.base}/planos-preventiva`, { params });
+  }
+
+  criarPlanoPreventiva(dados: {
+    equipamento_id: number;
+    nome: string;
+    periodicidade_dias: number;
+    limite_ciclos?: number | null;
+    itens: { ordem: number; descricao_passo: string; obrigatorio: boolean }[];
+  }) {
+    return this.http.post<PlanoPreventiva>(`${this.base}/planos-preventiva`, dados);
+  }
+
+  gerarOsPreventiva(planoId: number) {
+    return this.http.post<Chamado>(`${this.base}/planos-preventiva/${planoId}/gerar-os`, {});
+  }
+
+  listarTpm(equipamentoId?: number | null): Observable<TpmRegistro[]> {
+    const params = equipamentoId ? new HttpParams().set('equipamento_id', equipamentoId) : undefined;
+    return this.http.get<TpmRegistro[]>(`${this.base}/tpm`, { params });
+  }
+
+  registrarTpm(dados: {
+    estacao_id: number;
+    equipamento_id?: number | null;
+    pulseira_esd_ok: boolean;
+    aterramento_bancada_ok: boolean;
+    organizacao_5s_ok: boolean;
+    instrumentos_calibrados_ok: boolean;
+    observacao?: string | null;
+  }) {
+    return this.http.post<TpmRegistro>(`${this.base}/tpm`, dados);
+  }
+
+  estacoesQld(): Observable<{ id: number; nome: string }[]> {
+    return this.http.get<{ id: number; nome: string }[]>(`${this.base}/estacoes`);
   }
 
   // ---- gestão

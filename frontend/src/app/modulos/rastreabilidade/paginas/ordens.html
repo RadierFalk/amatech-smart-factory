@@ -1,0 +1,300 @@
+<div class="pagina">
+  <div class="pagina-topo">
+    <div>
+      <h1 class="titulo-tela">Ordens de Produção (OP)</h1>
+      <p class="legenda">
+        Planejamento industrial, validação Clear-to-Build (CTB), geração de lotes seriados consecutivos e liberação FAI.
+      </p>
+    </div>
+  </div>
+
+  <div aria-live="polite">
+    @if (aviso(); as m) { <div class="aviso sucesso" role="status">{{ m }}</div> }
+    @if (erro(); as m) { <div class="aviso erro" role="alert">{{ m }}</div> }
+  </div>
+
+  <div class="grade-topo">
+    <!-- Card do Simulador Clear-to-Build (CTB) -->
+    <section class="cartao">
+      <h2 class="titulo-secao">Simulador Clear-to-Build (CTB)</h2>
+      <p class="legenda">
+        Validação do estoque de insumos da BOM e verificação do índice PPB antes da liberação da OP.
+      </p>
+
+      <form class="form-ctb" [formGroup]="formCtb" (ngSubmit)="simularCtb()">
+        <label class="campo">
+          <span>Modelo</span>
+          <select formControlName="modelo_id">
+            <option [ngValue]="0" disabled>Selecione o modelo…</option>
+            @for (m of modelos(); track m.id) {
+              <option [ngValue]="m.id">{{ m.nome }} · {{ m.codigo }}</option>
+            }
+          </select>
+        </label>
+
+        <label class="campo">
+          <span>Quantidade planejada</span>
+          <input type="number" min="1" formControlName="quantidade" />
+        </label>
+
+        <div class="botoes largura-total">
+          <button type="submit" class="btn primario" [disabled]="simulandoCtb() || formCtb.invalid">
+            {{ simulandoCtb() ? 'Simulando…' : 'Simular Clear-to-Build' }}
+          </button>
+        </div>
+      </form>
+
+      @if (ctb(); as c) {
+        <div class="caixa-resultado-ctb" [class.ctb-aprovado]="c.aprovado" [class.ctb-reprovado]="!c.aprovado">
+          <div class="pagina-topo">
+            <div>
+              <strong>
+                @if (c.aprovado) {
+                  ✔ CLEAR-TO-BUILD APROVADO: Estoque suficiente para {{ c.quantidade }} unidade(s).
+                } @else {
+                  ✖ CLEAR-TO-BUILD REPROVADO: Componentes com déficit de estoque.
+                }
+              </strong>
+            </div>
+            <div>
+              <span class="selo-ppb">
+                PPB: {{ c.percentual_ppb | number: '1.1-1' }}%
+                <am-etiqueta [texto]="c.percentual_ppb >= 80 ? 'Conforme PPB' : 'Abaixo da Meta PPB'" [tom]="c.percentual_ppb >= 80 ? 'ok' : 'atencao'" />
+              </span>
+            </div>
+          </div>
+
+          @if (!c.aprovado && c.gargalos.length) {
+            <div>
+              <strong>Gargalos detectados:</strong>
+              <ul class="gargalos-lista">
+                @for (g of c.gargalos; track g) {
+                  <li>{{ g }}</li>
+                }
+              </ul>
+            </div>
+          }
+
+          <div class="tabela-rolagem">
+            <table class="tabela">
+              <thead>
+                <tr>
+                  <th scope="col">Insumo</th>
+                  <th scope="col" class="num">Qtd Unit.</th>
+                  <th scope="col" class="num">Necessário</th>
+                  <th scope="col" class="num">Estoque</th>
+                  <th scope="col" class="num">Déficit</th>
+                  <th scope="col">Origem / PPB</th>
+                  <th scope="col">Situação</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (item of c.itens; track item.componente_id) {
+                  <tr>
+                    <td><span class="codigo">{{ item.sku }}</span> {{ item.nome }}</td>
+                    <td class="num">{{ item.quantidade_unitaria }}</td>
+                    <td class="num">{{ item.quantidade_necessaria }}</td>
+                    <td class="num" [class.falta]="!item.disponivel">{{ item.estoque_atual }}</td>
+                    <td class="num" [class.falta]="item.deficit > 0">{{ item.deficit }}</td>
+                    <td>
+                      <span class="legenda">{{ item.origem_fiscal }}</span>
+                      @if (item.subconjunto_ppb) { <am-etiqueta texto="PPB" tom="ok" /> }
+                    </td>
+                    <td>
+                      <am-etiqueta [texto]="item.disponivel ? 'Disponível' : 'Em Falta'" [tom]="item.disponivel ? 'ok' : 'critico'" />
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+
+          @if (c.aprovado && podeGerenciarOP()) {
+            <div class="botoes">
+              <button type="button" class="btn pequeno" (click)="copiarParaAbertura()">
+                Usar estes parâmetros para abrir OP →
+              </button>
+            </div>
+          }
+        </div>
+      }
+    </section>
+
+    <!-- Card de Abertura de OP -->
+    <section class="cartao">
+      <h2 class="titulo-secao">Abertura de Ordem de Produção</h2>
+      <p class="legenda">
+        Abertura formal pelo PCPM com validação mandatória de CTB e geração de lotes seriados consecutivos AMT.
+      </p>
+
+      @if (podeGerenciarOP()) {
+        <form class="form-op" [formGroup]="formOP" (ngSubmit)="criarOP()">
+          <label class="campo">
+            <span>Modelo</span>
+            <select formControlName="modelo_id">
+              <option [ngValue]="0" disabled>Selecione…</option>
+              @for (m of modelos(); track m.id) {
+                <option [ngValue]="m.id">{{ m.nome }} · {{ m.codigo }}</option>
+              }
+            </select>
+          </label>
+
+          <label class="campo">
+            <span>Quantidade da OP</span>
+            <input type="number" min="1" formControlName="quantidade_meta" />
+          </label>
+
+          <label class="campo">
+            <span>Código da OP (opcional)</span>
+            <input formControlName="codigo_op" placeholder="Ex: OP-2026-0001 (auto)" />
+          </label>
+
+          <label class="campo">
+            <span>Data planejada</span>
+            <input type="date" formControlName="data_planejada" />
+          </label>
+
+          <div class="botoes largura-total">
+            <button type="submit" class="btn primario" [disabled]="ocupado() || formOP.invalid">
+              Abrir e Liberar OP (Gerar Seriais)
+            </button>
+          </div>
+        </form>
+      } @else {
+        <div class="aviso atencao">
+          <strong>Acesso restrito:</strong> A criação de Ordens de Produção é reservada aos perfis PCPM, Supervisão e Administração.
+        </div>
+      }
+    </section>
+  </div>
+
+  <!-- Tabela de Ordens de Produção -->
+  <section class="cartao">
+    <div class="pagina-topo">
+      <h2 class="titulo-secao">Ordens Cadastradas</h2>
+      <form class="filtros" [formGroup]="formFiltros" (ngSubmit)="filtrar()">
+        <label class="campo">
+          <span>Situação da OP</span>
+          <select formControlName="status_op" (change)="filtrar()">
+            <option value="">Todas</option>
+            <option value="AGUARDANDO_KITTING">Aguardando Kitting (ALM)</option>
+            <option value="AGUARDANDO_ABASTECIMENTO">Aguardando Abastecimento (ALI)</option>
+            <option value="LIBERADA_SETUP">Liberada Setup / FAI</option>
+            <option value="EM_PRODUCAO">Em Produção</option>
+            <option value="CONCLUIDA">Concluída</option>
+            <option value="CANCELADA">Cancelada</option>
+          </select>
+        </label>
+
+        <label class="campo">
+          <span>Modelo</span>
+          <select formControlName="modelo_id" (change)="filtrar()">
+            <option [ngValue]="0">Todos os modelos</option>
+            @for (m of modelos(); track m.id) {
+              <option [ngValue]="m.id">{{ m.nome }}</option>
+            }
+          </select>
+        </label>
+
+        <div class="botoes">
+          <button type="button" class="btn" (click)="limparFiltros()">Limpar</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="tabela-rolagem">
+      @if (ops().length) {
+        <table class="tabela">
+          <thead>
+            <tr>
+              <th scope="col">Código OP</th>
+              <th scope="col">Modelo</th>
+              <th scope="col" class="num">Meta</th>
+              <th scope="col">Faixa Serial</th>
+              <th scope="col">Status</th>
+              <th scope="col">CTB</th>
+              <th scope="col">FAI (1ª Peça)</th>
+              <th scope="col">Criação / Planejamento</th>
+              <th scope="col"><span class="so-leitor">Ações</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (op of ops(); track op.id) {
+              <tr>
+                <td><span class="codigo">{{ op.codigo_op }}</span></td>
+                <td>{{ op.modelo_nome }}</td>
+                <td class="num">{{ op.quantidade_meta }}</td>
+                <td class="nowrap">
+                  <button type="button" class="btn pequeno" (click)="abrirSeriais(op)">
+                    {{ faixaSerial(op) }}
+                  </button>
+                </td>
+                <td><am-etiqueta [texto]="rotuloOP[op.status_op]" [tom]="tomOP[op.status_op]" /></td>
+                <td><am-etiqueta [texto]="op.ctb_aprovado ? 'Aprovado' : 'Pendente'" [tom]="op.ctb_aprovado ? 'ok' : 'critico'" /></td>
+                <td>
+                  @if (op.data_fai) {
+                    <am-etiqueta texto="Aprovado" tom="ok" />
+                  } @else {
+                    <am-etiqueta texto="Pendente" tom="atencao" />
+                  }
+                </td>
+                <td class="nowrap">
+                  {{ op.criada_em | date: 'dd/MM/yy HH:mm' : fuso }}
+                  @if (op.data_planejada) {
+                    <br /><span class="legenda">Prevista: {{ op.data_planejada | date: 'dd/MM/yyyy' : fuso }}</span>
+                  }
+                </td>
+                <td class="nowrap">
+                  <div class="botoes">
+                    @if (op.status_op === 'AGUARDANDO_KITTING') {
+                      <a class="btn pequeno" routerLink="/rastreabilidade/kitting">Ir p/ Kitting</a>
+                    }
+                    @if (op.status_op === 'AGUARDANDO_ABASTECIMENTO' && podeAbastecer()) {
+                      <button type="button" class="btn pequeno primario" [disabled]="ocupado()" (click)="confirmarAbastecimento(op)">
+                        Confirmar Abastecimento
+                      </button>
+                    }
+                    @if (op.status_op === 'LIBERADA_SETUP' && podeAprovarFAI()) {
+                      <button type="button" class="btn pequeno primario" [disabled]="ocupado()" (click)="aprovarFAI(op)">
+                        Aprovar FAI
+                      </button>
+                    }
+                    @if (op.status_op === 'EM_PRODUCAO' && podeGerenciarOP()) {
+                      <button type="button" class="btn pequeno primario" [disabled]="ocupado()" (click)="concluirOP(op)">
+                        Concluir OP
+                      </button>
+                    }
+                  </div>
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      } @else {
+        <p class="legenda">Nenhuma ordem de produção encontrada.</p>
+      }
+    </div>
+  </section>
+
+  <!-- Modal / Dialog de Unidades Seriadas -->
+  @if (opSelecionada(); as sel) {
+    <div class="modal-fundo" (click)="fecharSeriais()">
+      <div class="modal-conteudo" (click)="$event.stopPropagation()">
+        <div class="pagina-topo">
+          <h2 class="titulo-secao">Unidades Seriadas da OP {{ sel.codigo_op }}</h2>
+          <button type="button" class="btn pequeno" (click)="fecharSeriais()">✕ Fechar</button>
+        </div>
+        <p class="legenda">
+          Modelo: {{ sel.modelo_nome }} · Total: {{ sel.unidades.length }} unidades sequenciais geradas.
+        </p>
+        <div class="grade-seriais">
+          @for (u of sel.unidades; track u.id) {
+            <a class="codigo btn pequeno" [routerLink]="['/rastreabilidade/producoes', u.id]" (click)="fecharSeriais()">
+              {{ u.numero_serie }}
+            </a>
+          }
+        </div>
+      </div>
+    </div>
+  }
+</div>

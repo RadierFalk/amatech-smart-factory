@@ -14,6 +14,7 @@ from app.core.erros import ErroNegocio
 from app.modulos.alertas.rotas import rotas as rotas_alertas
 from app.modulos.auditoria.rotas import rotas as rotas_auditoria
 from app.modulos.dashboard.rotas import rotas as rotas_dashboard
+from app.modulos.demo.rotas import rotas as rotas_demo
 from app.modulos.manutencao.rotas import rotas as rotas_manutencao
 from app.modulos.qualidade.rotas import rotas as rotas_qualidade
 from app.modulos.rastreabilidade.rotas import rotas as rotas_rastreabilidade
@@ -60,3 +61,4 @@ app.include_router(rotas_rastreabilidade)
 app.include_router(rotas_dashboard)
 app.include_router(rotas_auditoria)
 app.include_router(rotas_alertas)
+app.include_router(rotas_demo)

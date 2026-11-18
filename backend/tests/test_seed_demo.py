@@ -18,6 +18,15 @@ def test_demo_povoa_todos_os_modulos_uma_vez(sessao):
     sessao.commit()
 
     assert contar(sessao, Usuario) >= len(seed_demo.PERSONAS)
+    assert len(seed_demo.PERSONAS) == 11
+    matriculas = set(sessao.scalars(select(Usuario.matricula)))
+    for mat, _, _ in seed_demo.PERSONAS:
+        assert mat in matriculas
+
+    from app.modulos.qualidade.modelos import Estacao
+    from app.modulos.rastreabilidade.modelos import Etapa
+    assert contar(sessao, Estacao) == len(seed_demo.ESTACOES) == 9
+    assert contar(sessao, Etapa) == 17
     assert contar(sessao, Producao) > 0
     assert contar(sessao, Meta) > 0
     assert contar(sessao, Chamado) > 0

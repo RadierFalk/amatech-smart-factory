@@ -11,7 +11,21 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
 
-TIPOS = ("CHAMADO_ABERTO", "PARADA_SEM_TECNICO", "ESTOQUE_INSUFICIENTE", "OCORRENCIA_CRITICA")
+TIPOS = (
+    "CHAMADO_ABERTO",
+    "PARADA_SEM_TECNICO",
+    "ESTOQUE_INSUFICIENTE",
+    "OCORRENCIA_CRITICA",
+    "OP_AGUARDANDO_KITTING",
+    "LINHA_SEM_FAI",
+    "REPARO_AGUARDANDO_COMPONENTE",
+    "PRODUTO_AGUARDANDO_RETESTE",
+    "ITEM_AGUARDANDO_MRB",
+    "MAQUINA_AGUARDANDO_LIBERACAO",
+    "ESTOQUE_MRO_BAIXO",
+    "PREVENTIVA_VENCIDA",
+    "PLANO_ACAO_ATRASADO",
+)
 
 
 class Alerta(Base):
@@ -24,7 +38,7 @@ class Alerta(Base):
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    tipo: Mapped[str] = mapped_column(String(30))
+    tipo: Mapped[str] = mapped_column(String(40))
     modulo: Mapped[str] = mapped_column(String(10))
     titulo: Mapped[str] = mapped_column(String(200))
     detalhe: Mapped[str] = mapped_column(String(300))

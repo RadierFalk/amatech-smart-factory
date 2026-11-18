@@ -1,16 +1,23 @@
 """Contratos de entrada e saída da API de Rastreabilidade (/api/ras)."""
-from datetime import datetime
+from datetime import date, datetime
 
 from pydantic import BaseModel, Field
 
 from app.core import tempo
-from app.modulos.rastreabilidade.constantes import ESTOQUE_CRITICO, StatusSolicitacao
+from app.modulos.rastreabilidade.constantes import (
+    ESTOQUE_CRITICO,
+    MotivoSolicitacao,
+    OrigemFiscal,
+    StatusOP,
+    StatusSolicitacao,
+)
 from app.modulos.rastreabilidade.modelos import (
     Baixa,
     Componente,
     Etapa,
     Modelo,
     NaoConformidade,
+    OrdemProducao,
     Passagem,
     Producao,
     Solicitacao,
@@ -63,6 +70,7 @@ class ModeloAlterar(BaseModel):
 class ProducaoCriar(BaseModel):
     modelo_id: int
     responsavel_id: int | None = None
+    golden_sample: bool = False
 
 
 class ProducaoAlterar(BaseModel):
@@ -105,6 +113,28 @@ class MaquinaStatus(BaseModel):
     numero_serie: str = Field(min_length=1, max_length=30)
     etapa: str = Field(min_length=1, max_length=50, description="Nome da etapa (ex.: Em Teste, Reprovado)")
     maquina: str | None = Field(None, max_length=50)
+
+
+class KittingEntrada(BaseModel):
+    lote_insumo: str = Field(min_length=1, max_length=50)
+
+
+class BaixarSolicitacaoEntrada(BaseModel):
+    quantidade: int = Field(gt=0)
+    lote_insumo: str = Field(min_length=1, max_length=50)
+    origem_fiscal: str | None = Field(None, max_length=20)
+
+
+class RecusarSolicitacaoEntrada(BaseModel):
+    motivo_recusa: str = Field(min_length=1, max_length=255)
+
+
+class OrdemProducaoCriar(BaseModel):
+    modelo_id: int
+    quantidade_meta: int = Field(gt=0)
+    data_planejada: date | None = None
+    turno_id: int | None = None
+    codigo_op: str | None = Field(None, max_length=50)
 
 
 # ---------------------------------------------------------------- saída
@@ -176,6 +206,10 @@ class ProducaoSaida(BaseModel):
     criado_por_nome: str
     iniciada_em: datetime
     atualizada_em: datetime
+    ordem_producao_id: int | None = None
+    qtd_retrabalhos: int = 0
+    aprovado_primeira_vez: bool = True
+    golden_sample: bool = False
 
     @classmethod
     def de(cls, p: Producao) -> "ProducaoSaida":
@@ -184,6 +218,8 @@ class ProducaoSaida(BaseModel):
             modelo_nome=p.modelo.nome, modelo_codigo=p.modelo.codigo, etapa_id=p.etapa_id, etapa_nome=p.etapa.nome,
             etapa_ordem=p.etapa.ordem, responsavel_id=p.responsavel_id, responsavel_nome=p.responsavel.nome,
             criado_por_nome=p.criado_por.nome, iniciada_em=tempo.utc(p.iniciada_em), atualizada_em=tempo.utc(p.atualizada_em),
+            ordem_producao_id=p.ordem_producao_id, qtd_retrabalhos=p.qtd_retrabalhos,
+            aprovado_primeira_vez=p.aprovado_primeira_vez, golden_sample=p.golden_sample,
         )
 
 
@@ -220,8 +256,9 @@ class NaoConformidadeSaida(BaseModel):
 
 class SolicitacaoSaida(BaseModel):
     id: int
-    producao_id: int
-    numero_serie: str
+    producao_id: int | None = None
+    numero_serie: str | None = None
+    ordem_producao_id: int | None = None
     componente_id: int
     componente_nome: str
     sku: str
@@ -229,33 +266,125 @@ class SolicitacaoSaida(BaseModel):
     quantidade: int
     quantidade_baixada: int
     status: StatusSolicitacao
+    motivo_solicitacao: str = MotivoSolicitacao.UNITARIA.value
+    motivo_recusa: str | None = None
+    lote_insumo: str | None = None
+    origem_fiscal: str | None = None
     solicitante_nome: str
     criada_em: datetime
 
     @classmethod
     def de(cls, s: Solicitacao) -> "SolicitacaoSaida":
-        return cls(id=s.id, producao_id=s.producao_id, numero_serie=s.producao.numero_serie,
-                   componente_id=s.componente_id, componente_nome=s.componente.nome, sku=s.componente.sku,
-                   estoque=s.componente.estoque, quantidade=s.quantidade, quantidade_baixada=s.quantidade_baixada,
-                   status=s.status, solicitante_nome=s.criado_por.nome, criada_em=tempo.utc(s.criada_em))
+        return cls(
+            id=s.id, producao_id=s.producao_id,
+            numero_serie=s.producao.numero_serie if s.producao else None,
+            ordem_producao_id=s.ordem_producao_id,
+            componente_id=s.componente_id, componente_nome=s.componente.nome, sku=s.componente.sku,
+            estoque=s.componente.estoque, quantidade=s.quantidade, quantidade_baixada=s.quantidade_baixada,
+            status=s.status, motivo_solicitacao=s.motivo_solicitacao,
+            motivo_recusa=getattr(s, "motivo_recusa", None),
+            lote_insumo=s.lote_insumo, origem_fiscal=s.origem_fiscal,
+            solicitante_nome=s.criado_por.nome, criada_em=tempo.utc(s.criada_em),
+        )
 
 
 class BaixaSaida(BaseModel):
     id: int
     solicitacao_id: int
-    numero_serie: str
+    numero_serie: str | None = None
     componente_nome: str
     sku: str
     quantidade: int
+    lote_insumo: str | None = None
+    origem_fiscal: str | None = None
     usuario_nome: str
     registrada_em: datetime
 
     @classmethod
     def de(cls, b: Baixa) -> "BaixaSaida":
         s = b.solicitacao
-        return cls(id=b.id, solicitacao_id=b.solicitacao_id, numero_serie=s.producao.numero_serie,
-                   componente_nome=s.componente.nome, sku=s.componente.sku, quantidade=b.quantidade,
-                   usuario_nome=b.usuario.nome, registrada_em=tempo.utc(b.registrada_em))
+        num_serie = s.producao.numero_serie if s and s.producao else None
+        return cls(
+            id=b.id, solicitacao_id=b.solicitacao_id, numero_serie=num_serie,
+            componente_nome=s.componente.nome, sku=s.componente.sku, quantidade=b.quantidade,
+            lote_insumo=b.lote_insumo, origem_fiscal=b.origem_fiscal,
+            usuario_nome=b.usuario.nome, registrada_em=tempo.utc(b.registrada_em),
+        )
+
+
+class ItemCTB(BaseModel):
+    componente_id: int
+    sku: str
+    nome: str
+    quantidade_unitaria: int
+    quantidade_necessaria: int
+    estoque_atual: int
+    disponivel: bool
+    deficit: int
+    subconjunto_ppb: bool
+    origem_fiscal: str
+
+
+class CTBResposta(BaseModel):
+    aprovado: bool
+    modelo_id: int
+    modelo_codigo: str
+    modelo_nome: str
+    quantidade: int
+    percentual_ppb: float
+    itens: list[ItemCTB]
+    gargalos: list[str] = []
+
+
+class UnidadeSerialSaida(BaseModel):
+    id: int
+    numero_serie: str
+
+
+class OrdemProducaoSaida(BaseModel):
+    id: int
+    codigo_op: str
+    modelo_id: int
+    modelo_nome: str | None = None
+    modelo_codigo: str | None = None
+    quantidade_meta: int
+    status_op: str
+    ctb_aprovado: bool
+    data_planejada: date | None = None
+    data_abastecimento: datetime | None = None
+    confirmado_alimentador_por_id: int | None = None
+    data_fai: datetime | None = None
+    fai_aprovado_por_id: int | None = None
+    turno_id: int | None = None
+    criado_por_id: int | None = None
+    unidades: list[UnidadeSerialSaida] = []
+    criada_em: datetime
+    atualizada_em: datetime
+
+    @classmethod
+    def de(cls, op: OrdemProducao) -> "OrdemProducaoSaida":
+        dt_criada = getattr(op, "criada_em", getattr(op, "criado_em", None))
+        dt_atualizada = getattr(op, "atualizada_em", getattr(op, "atualizado_em", None))
+        return cls(
+            id=op.id,
+            codigo_op=op.codigo_op,
+            modelo_id=op.modelo_id,
+            modelo_nome=op.modelo.nome if op.modelo else None,
+            modelo_codigo=op.modelo.codigo if op.modelo else None,
+            quantidade_meta=op.quantidade_meta,
+            status_op=op.status_op,
+            ctb_aprovado=op.ctb_aprovado,
+            data_planejada=op.data_planejada,
+            data_abastecimento=tempo.utc(op.data_abastecimento) if op.data_abastecimento else None,
+            confirmado_alimentador_por_id=op.confirmado_alimentador_por_id,
+            data_fai=tempo.utc(op.data_fai) if op.data_fai else None,
+            fai_aprovado_por_id=op.fai_aprovado_por_id,
+            turno_id=op.turno_id,
+            criado_por_id=op.criado_por_id,
+            unidades=[UnidadeSerialSaida(id=u.id, numero_serie=u.numero_serie) for u in (op.unidades or [])],
+            criada_em=tempo.utc(dt_criada) if dt_criada else tempo.agora(),
+            atualizada_em=tempo.utc(dt_atualizada) if dt_atualizada else tempo.agora(),
+        )
 
 
 class ProducaoDetalhe(ProducaoSaida):

@@ -1,6 +1,8 @@
 import { Component, OnInit, computed, inject, signal } from '@angular/core';
 import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 
+import { AuthService } from '../../core/auth/auth.service';
+import { Perfil } from '../../core/modelos';
 import { mensagemDeErro } from '../../core/erros';
 import { PermissoesRas } from './ras.modelos';
 import { RasService } from './ras.service';
@@ -10,10 +12,39 @@ interface Aba {
   rotulo: string;
   /** Mostra a aba se a persona tiver qualquer uma destas permissões. */
   permissoes?: (keyof PermissoesRas)[];
+  /** Mostra a aba se o perfil do usuário for um dos autorizados. */
+  perfis?: Perfil[];
 }
 
 const ABAS: Aba[] = [
   { rota: 'painel', rotulo: 'Painel' },
+  {
+    rota: 'ordens',
+    rotulo: 'Ordens de Produção (OP)',
+    perfis: [
+      'Analista de PCPM',
+      'Supervisor / Gestor',
+      'Administrador',
+      'Líder de Produção',
+      'Almoxarife',
+      'Alimentador de Linha',
+      'Inspetor de Qualidade',
+      'Engenheiro de Processo e Qualidade',
+      'Técnico de Reparo',
+    ],
+  },
+  {
+    rota: 'kitting',
+    rotulo: 'Kitting & Abastecimento',
+    perfis: [
+      'Almoxarife',
+      'Alimentador de Linha',
+      'Líder de Produção',
+      'Supervisor / Gestor',
+      'Administrador',
+      'Inspetor de Qualidade',
+    ],
+  },
   { rota: 'producoes', rotulo: 'Produções' },
   { rota: 'materiais', rotulo: 'Materiais' },
   { rota: 'relatorios', rotulo: 'Relatórios' },
@@ -64,11 +95,23 @@ const ABAS: Aba[] = [
 })
 export class LayoutRas implements OnInit {
   private readonly ras = inject(RasService);
+  private readonly auth = inject(AuthService);
   protected readonly erro = signal<string | null>(null);
 
   protected readonly abas = computed(() => {
     const p = this.ras.opcoes()?.permissoes;
-    return p ? ABAS.filter((a) => !a.permissoes || a.permissoes.some((k) => p[k])) : [];
+    const perfil = this.auth.usuario()?.perfil;
+    if (!p) return [];
+
+    return ABAS.filter((a) => {
+      if (a.permissoes && !a.permissoes.some((k) => p[k])) {
+        return false;
+      }
+      if (a.perfis && (!perfil || !a.perfis.includes(perfil))) {
+        return false;
+      }
+      return true;
+    });
   });
 
   ngOnInit(): void {

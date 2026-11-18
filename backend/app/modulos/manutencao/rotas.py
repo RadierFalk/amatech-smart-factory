@@ -16,6 +16,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, status
 
 from app.core.deps import SessaoDep, UsuarioAtual, exigir_modulo, exigir_perfis
+from app.core.erros import ErroNegocio
 from app.core.rbac import Modulo, Perfil
 from app.modulos.manutencao import cadastros, indicadores, servico
 from app.modulos.manutencao.constantes import (
@@ -32,16 +33,24 @@ from app.modulos.manutencao.esquemas import (
     ChamadoCancelar,
     ChamadoConcluir,
     ChamadoSaida,
+    ChecklistResponderEntrada,
     EquipamentoAlterar,
     EquipamentoCriar,
     EquipamentoSaida,
     LaudoSalvar,
     OpcoesSaida,
+    PausarPecaEntrada,
     PecaAdicionar,
     PecaAlterar,
     PecaCriar,
+    PecaRepor,
     PecaSaida,
+    PlanoPreventivaCriar,
+    PlanoPreventivaSaida,
     PreventivaProgramar,
+    TpmRegistrarEntrada,
+    TpmSaida,
+    ValidarLiberacaoEntrada,
 )
 from app.modulos.usuarios.modelos import Usuario
 
@@ -89,6 +98,17 @@ def opcoes(sessao: SessaoDep, usuario: UsuarioAtual):
     )
 
 
+@rotas.get("/estacoes")
+def listar_estacoes_mnt(sessao: SessaoDep, incluir_inativos: bool = False):
+    """Lista estações da linha para check-in TPM e chamados sem exigir acesso ao módulo QLD."""
+    from app.modulos.qualidade import servico as qld_servico
+
+    return [
+        {"id": e.id, "nome": e.nome, "descricao": e.descricao, "ativo": e.ativo}
+        for e in qld_servico.listar_cadastro(sessao, "estacao", incluir_inativos)
+    ]
+
+
 # ---------------------------------------------------------------- máquinas e peças
 
 
@@ -122,6 +142,11 @@ def criar_peca(dados: PecaCriar, sessao: SessaoDep):
 @rotas.patch("/pecas/{peca_id}", response_model=PecaSaida, dependencies=[_pode(*GESTAO)])
 def alterar_peca(peca_id: int, dados: PecaAlterar, sessao: SessaoDep):
     return PecaSaida.de(cadastros.alterar_peca(sessao, peca_id, **dados.model_dump(exclude_unset=True)))
+
+
+@rotas.post("/pecas/{peca_id}/repor", response_model=PecaSaida, dependencies=[_pode(*GESTAO)])
+def repor_peca(peca_id: int, dados: PecaRepor, sessao: SessaoDep):
+    return PecaSaida.de(cadastros.repor_estoque_peca(sessao, peca_id, dados.quantidade))
 
 
 # ---------------------------------------------------------------- chamados
@@ -230,6 +255,124 @@ def concluir(chamado_id: int, dados: ChamadoConcluir, sessao: SessaoDep, usuario
     return ChamadoSaida.de(
         servico.concluir_chamado(sessao, chamado_id, usuario, gestao=_eh_gestao(usuario), **dados.model_dump())
     )
+
+
+@rotas.post("/chamados/{chamado_id}/aguardar-peca", response_model=ChamadoSaida, dependencies=[_pode(*TECNICA)])
+def aguardar_peca(chamado_id: int, dados: PausarPecaEntrada, sessao: SessaoDep, usuario: UsuarioAtual):
+    return ChamadoSaida.de(
+        servico.pausar_aguardando_peca(
+            sessao, chamado_id, usuario, gestao=_eh_gestao(usuario), observacao=dados.observacao
+        )
+    )
+
+
+@rotas.post("/chamados/{chamado_id}/retomar", response_model=ChamadoSaida, dependencies=[_pode(*TECNICA)])
+def retomar_os(chamado_id: int, sessao: SessaoDep, usuario: UsuarioAtual):
+    return ChamadoSaida.de(servico.retomar_atendimento(sessao, chamado_id, usuario, gestao=_eh_gestao(usuario)))
+
+
+@rotas.post("/chamados/{chamado_id}/concluir-tecnico", response_model=ChamadoSaida, dependencies=[_pode(*CONCLUIR)])
+def concluir_tecnico(chamado_id: int, dados: ChamadoConcluir, sessao: SessaoDep, usuario: UsuarioAtual):
+    return ChamadoSaida.de(
+        servico.concluir_tecnico_chamado(
+            sessao, chamado_id, usuario, gestao=_eh_gestao(usuario), **dados.model_dump()
+        )
+    )
+
+
+@rotas.post(
+    "/chamados/{chamado_id}/validar-liberacao",
+    response_model=ChamadoSaida,
+    dependencies=[_pode(P.OPERADOR, P.LIDER, P.INSPETOR, P.SUPERVISOR, P.ADMINISTRADOR)],
+)
+def validar_liberacao(
+    chamado_id: int, dados: ValidarLiberacaoEntrada, sessao: SessaoDep, usuario: UsuarioAtual
+):
+    perfil = Perfil(usuario.perfil)
+    if dados.perfil_validacao == "OPERACAO" and perfil not in (P.OPERADOR, P.LIDER, P.SUPERVISOR, P.ADMINISTRADOR):
+        raise ErroNegocio("Apenas Produção/Operação ou Gestão pode liberar a parte operacional no try-out.", status=403)
+    if dados.perfil_validacao == "QUALIDADE" and perfil not in (P.INSPETOR, P.SUPERVISOR, P.ADMINISTRADOR):
+        raise ErroNegocio("Apenas Qualidade ou Gestão pode liberar o try-out de qualidade.", status=403)
+    return ChamadoSaida.de(
+        servico.validar_liberacao_chamado(
+            sessao,
+            chamado_id,
+            usuario,
+            perfil_validacao=dados.perfil_validacao,
+            aprovado=dados.aprovado,
+            observacao=dados.observacao,
+        )
+    )
+
+
+@rotas.put("/chamados/{chamado_id}/checklist/{item_id}", response_model=ChamadoSaida, dependencies=[_pode(*TECNICA)])
+def responder_checklist(
+    chamado_id: int,
+    item_id: int,
+    dados: ChecklistResponderEntrada,
+    sessao: SessaoDep,
+    usuario: UsuarioAtual,
+):
+    return ChamadoSaida.de(
+        servico.responder_checklist_os(
+            sessao,
+            chamado_id,
+            item_id,
+            usuario,
+            gestao=_eh_gestao(usuario),
+            concluido=dados.concluido,
+            observacao=dados.observacao,
+        )
+    )
+
+
+@rotas.get("/planos-preventiva", response_model=list[PlanoPreventivaSaida])
+def listar_planos_preventiva(sessao: SessaoDep, equipamento_id: int | None = None, apenas_ativos: bool = True):
+    return [PlanoPreventivaSaida.de(p) for p in servico.listar_planos_preventiva(sessao, equipamento_id, apenas_ativos)]
+
+
+@rotas.post(
+    "/planos-preventiva",
+    response_model=PlanoPreventivaSaida,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[_pode(*CONCLUIR)],
+)
+def criar_plano_preventiva(dados: PlanoPreventivaCriar, sessao: SessaoDep, usuario: UsuarioAtual):
+    plano = servico.criar_plano_preventiva(
+        sessao,
+        usuario,
+        equipamento_id=dados.equipamento_id,
+        nome=dados.nome,
+        periodicidade_dias=dados.periodicidade_dias,
+        limite_ciclos=dados.limite_ciclos,
+        itens=[i.model_dump() for i in dados.itens],
+    )
+    return PlanoPreventivaSaida.de(plano)
+
+
+@rotas.post(
+    "/planos-preventiva/{plano_id}/gerar-os",
+    response_model=ChamadoSaida,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[_pode(*TECNICA)],
+)
+def gerar_os_preventiva(plano_id: int, sessao: SessaoDep, usuario: UsuarioAtual):
+    return ChamadoSaida.de(servico.gerar_os_preventiva_do_plano(sessao, plano_id, usuario))
+
+
+@rotas.get("/tpm", response_model=list[TpmSaida])
+def listar_tpm(sessao: SessaoDep, estacao_id: int | None = None, equipamento_id: int | None = None):
+    return [TpmSaida.de(r) for r in servico.listar_tpm_diario(sessao, estacao_id=estacao_id, equipamento_id=equipamento_id)]
+
+
+@rotas.post(
+    "/tpm",
+    response_model=TpmSaida,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[_pode(P.OPERADOR, P.LIDER, P.TECNICO, P.SUPERVISOR, P.ADMINISTRADOR)],
+)
+def registrar_tpm(dados: TpmRegistrarEntrada, sessao: SessaoDep, usuario: UsuarioAtual):
+    return TpmSaida.de(servico.registrar_tpm_diario(sessao, usuario, **dados.model_dump()))
 
 
 @rotas.post("/chamados/{chamado_id}/cancelar", response_model=ChamadoSaida, dependencies=[_pode(*GESTAO)])

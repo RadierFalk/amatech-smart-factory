@@ -69,8 +69,6 @@ def test_permissoes_por_persona(cliente, token_de, qld):
         "ADM-0001": dict(registrar=True, ocultar=True, cadastros=True),
         "GES-0001": dict(registrar=True, ocultar=True, cadastros=True),
         "QUA-0001": dict(registrar=True, ocultar=True, cadastros=False),
-        "OPE-0001": dict(registrar=True, ocultar=False, cadastros=False),
-        "ALM-0001": dict(registrar=False, ocultar=False, cadastros=False),
     }
     for matricula, perm in esperado.items():
         r = cliente.get("/api/qld/opcoes", headers=token_de(matricula))
@@ -78,21 +76,21 @@ def test_permissoes_por_persona(cliente, token_de, qld):
         p = r.json()["permissoes"]
         assert {k: p[k] for k in perm} == perm, matricula
         assert p["editar"] == p["abrir_chamado"] == perm["registrar"]
-    assert cliente.get("/api/qld/opcoes", headers=token_de("TEC-2001")).status_code == 403  # sem acesso ao módulo
+    assert cliente.get("/api/qld/opcoes", headers=token_de("OPE-0001")).status_code == 403
+    assert cliente.get("/api/qld/opcoes", headers=token_de("ALM-0001")).status_code == 403  # ALM restrito a RAS, MNT, DSH
 
 
-def test_almoxarife_so_consulta(cliente, token_de, qld):
+def test_almoxarife_bloqueado_em_qualidade(cliente, token_de, qld):
     h = token_de("ALM-0001")
-    assert cliente.get("/api/qld/ocorrencias", headers=h).status_code == 200
-    assert cliente.get("/api/qld/indicadores", headers=h).status_code == 200
+    assert cliente.get("/api/qld/ocorrencias", headers=h).status_code == 403
+    assert cliente.get("/api/qld/indicadores", headers=h).status_code == 403
     assert registrar(cliente, h, qld).status_code == 403
 
 
-def test_operador_registra_mas_nao_oculta(cliente, token_de, qld):
+def test_operador_bloqueado_em_qualidade(cliente, token_de, qld):
     h = token_de("OPE-0001")
-    r = registrar(cliente, h, qld)
-    assert r.status_code == 201, r.text
-    assert cliente.post(f"/api/qld/ocorrencias/{r.json()['ocorrencia']['id']}/ocultar", headers=h).status_code == 403
+    assert cliente.get("/api/qld/ocorrencias", headers=h).status_code == 403
+    assert registrar(cliente, h, qld).status_code == 403
 
 
 # ---------------------------------------------------------------- registro e edição
@@ -131,14 +129,14 @@ def test_produto_inativo_nao_entra_em_registro_novo(cliente, token_de, qld):
 
 
 def test_edicao_mantem_responsavel_e_aceita_referencia_inativada_depois(cliente, token_de, qld, sessao):
-    oc_id = registrar(cliente, token_de("OPE-0001"), qld).json()["ocorrencia"]["id"]
+    oc_id = registrar(cliente, token_de("QUA-0001"), qld).json()["ocorrencia"]["id"]
     sessao.get(Produto, qld["prod"][0]).ativo = False
     sessao.commit()
 
-    r = cliente.put(f"/api/qld/ocorrencias/{oc_id}", headers=token_de("QUA-0001"),
+    r = cliente.put(f"/api/qld/ocorrencias/{oc_id}", headers=token_de("GES-0001"),
                     json=corpo(qld, status="RESOLVIDA", acao_realizada="Tela substituída."))
     assert r.status_code == 200, r.text
-    assert r.json()["responsavel_nome"] == "João"  # quem registrou, não quem editou
+    assert r.json()["responsavel_nome"] == "Maria"  # quem registrou, não quem editou
     assert r.json()["status"] == "RESOLVIDA"
 
 
@@ -260,7 +258,7 @@ def test_cadastros(cliente, token_de, qld):
 def test_maquinas_vem_da_manutencao(cliente, token_de, qld, sessao):
     sessao.get(Equipamento, qld["maq"][1]).ativo = False
     sessao.commit()
-    r = cliente.get("/api/qld/maquinas", headers=token_de("ALM-0001"))
+    r = cliente.get("/api/qld/maquinas", headers=token_de("QUA-0001"))
     assert [m["codigo_tag"] for m in r.json()] == ["TEST-02"]
 
 
@@ -269,7 +267,7 @@ def test_maquinas_vem_da_manutencao(cliente, token_de, qld, sessao):
 
 @pytest.fixture
 def producoes(sessao, qld):
-    """Produções na Rastreabilidade: AMT-000031 (nova, Em Teste), AMT-000017 (já tem produto na Qualidade, sem
+    """Produções na Rastreabilidade: AMT-000031 (nova, Teste Funcional), AMT-000017 (já tem produto na Qualidade, sem
     ligação) e AMT-000040 (expedida)."""
     etapas = {n: Etapa(nome=n, ordem=o) for n, o in ETAPAS_PADRAO}
     modelo = Modelo(codigo="N18-I7-16-512", nome="AMT N18")
@@ -282,7 +280,7 @@ def producoes(sessao, qld):
         return Producao(numero_serie=serie, id_unica=f"PRD-{serie}", modelo_id=modelo.id, etapa_id=etapas[etapa].id,
                         responsavel_id=criador, criado_por_id=criador, iniciada_em=quando, atualizada_em=quando)
 
-    lista = [nova("AMT-000031", "Em Teste", 5), nova("AMT-000017", "Em Teste", 30), nova("AMT-000040", "Expedição", 60)]
+    lista = [nova("AMT-000031", "Teste Funcional (FCT)", 5), nova("AMT-000017", "Teste Funcional (FCT)", 30), nova("AMT-000040", "Expedição", 60)]
     sessao.add_all(lista)
     sessao.commit()
     return {p.numero_serie: p.id for p in lista}
@@ -293,7 +291,7 @@ def test_lista_de_notebooks_vem_da_rastreabilidade(cliente, token_de, qld, produ
     r = cliente.get("/api/qld/notebooks", headers=h)
     assert r.status_code == 200
     assert [n["numero_serie"] for n in r.json()] == ["AMT-000031", "AMT-000017"]  # expedido fica de fora
-    assert r.json()[0] == {"id": producoes["AMT-000031"], "numero_serie": "AMT-000031", "modelo": "AMT N18", "etapa": "Em Teste"}
+    assert r.json()[0] == {"id": producoes["AMT-000031"], "numero_serie": "AMT-000031", "modelo": "AMT N18", "etapa": "Teste Funcional (FCT)"}
     assert [n["numero_serie"] for n in cliente.get("/api/qld/notebooks", headers=h, params={"busca": "017"}).json()] == ["AMT-000017"]
 
 
@@ -306,7 +304,7 @@ def test_notebook_novo_recebe_ocorrencia_pela_producao(cliente, token_de, qld, p
     # A Rastreabilidade foi atualizada pela ligação: nada de "não está em produção".
     assert r.json()["avisos"][0]["tipo"] == "sucesso"
     sessao.expire_all()
-    assert sessao.get(Producao, producoes["AMT-000031"]).etapa.nome == "Reprovado"
+    assert sessao.get(Producao, producoes["AMT-000031"]).etapa.nome == "Reprovado (Triagem)"
 
     # Segunda ocorrência do mesmo notebook reaproveita o mesmo produto.
     r2 = registrar(cliente, h, qld, produto_id=None, producao_id=producoes["AMT-000031"], situacao_produto="APROVADO")

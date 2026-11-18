@@ -33,6 +33,13 @@ const ABAS: Aba[] = [
           <a [routerLink]="a.rota" routerLinkActive="ativa">{{ a.rotulo }}</a>
         }
       </nav>
+      @if (qld.opcoes()) {
+        <nav class="subnav-pim" aria-label="Reparo, MRB e Planos 8D">
+          <a routerLink="reparo" routerLinkActive="ativa">Bancada de Reparo (910/920)</a>
+          <a routerLink="mrb" routerLinkActive="ativa">Comitê MRB (940)</a>
+          <a routerLink="planos-acao" routerLinkActive="ativa">Planos 8D / 5W2H</a>
+        </nav>
+      }
     </div>
     @if (erro(); as m) {
       <div class="pagina"><div class="aviso erro" role="alert">{{ m }}</div></div>
@@ -58,10 +65,28 @@ const ABAS: Aba[] = [
       &:hover { color: var(--tinta); }
       &.ativa { color: var(--sinal); border-bottom-color: var(--sinal); }
     }
+    .subnav-pim {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--space-2);
+      padding: var(--space-2) 0 var(--space-3);
+      border-top: 1px solid var(--linha);
+      a {
+        padding: 4px 10px;
+        border-radius: var(--radius-sm);
+        border: 1px solid var(--linha-forte);
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--tinta-2);
+        text-decoration: none;
+        &:hover { color: var(--tinta); background: var(--superficie-2); }
+        &.ativa { background: var(--sinal); color: var(--on-sinal); border-color: var(--sinal); }
+      }
+    }
   `,
 })
 export class LayoutQld implements OnInit {
-  private readonly qld = inject(QldService);
+  protected readonly qld = inject(QldService);
   protected readonly erro = signal<string | null>(null);
 
   protected readonly abas = computed(() => {

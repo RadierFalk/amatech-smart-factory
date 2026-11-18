@@ -49,6 +49,8 @@ def fabrica(sessao, criar_usuario):
         "tec2": criar_usuario("TEC-2002", Perfil.TECNICO, nome="Mariana"),
         "qua": criar_usuario("QUA-0001", Perfil.INSPETOR, nome="Maria"),
         "alm": criar_usuario("ALM-0001", Perfil.ALMOXARIFE, nome="Carlos"),
+        "pcp": criar_usuario("PCP-0001", Perfil.PCPM, nome="Paulo"),
+        "ali": criar_usuario("ALI-0001", Perfil.ALIMENTADOR, nome="Aline"),
     }
     maquinas = [
         Equipamento(codigo_tag="SMT-01", nome="Insersora", setor="SMT", posto_trabalho="Posto 01"),
@@ -160,9 +162,14 @@ def test_gestao_conclui_os_de_outro_tecnico(cliente, fabrica, token_de):
 # ---------------------------------------------------------------- permissões por persona
 
 
-@pytest.mark.parametrize("matricula", ["QUA-0001", "ALM-0001"])
+@pytest.mark.parametrize("matricula", ["PCP-0001", "ALI-0001"])
 def test_personas_sem_acesso_ao_modulo(cliente, fabrica, token_de, matricula):
     assert cliente.get("/api/mnt/equipamentos", headers=token_de(matricula)).status_code == 403
+
+
+@pytest.mark.parametrize("matricula", ["ALM-0001", "QUA-0001"])
+def test_almoxarife_e_qualidade_tem_acesso_ao_modulo(cliente, fabrica, token_de, matricula):
+    assert cliente.get("/api/mnt/equipamentos", headers=token_de(matricula)).status_code == 200
 
 
 def test_matriz_de_acoes_por_persona(cliente, fabrica, token_de):

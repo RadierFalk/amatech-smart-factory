@@ -6,13 +6,21 @@ class StatusEquipamento(StrEnum):
     OPERACIONAL = "OPERACIONAL"
     EM_MANUTENCAO = "EM_MANUTENCAO"
     PARADA = "PARADA"
+    EM_TESTE_OPERACIONAL = "EM_TESTE_OPERACIONAL"
 
 
 class StatusChamado(StrEnum):
     ABERTO = "ABERTO"
     EM_ANDAMENTO = "EM_ANDAMENTO"
+    AGUARDANDO_PECA = "AGUARDANDO_PECA"
+    AGUARDANDO_LIBERACAO = "AGUARDANDO_LIBERACAO"
     CONCLUIDO = "CONCLUIDO"
     CANCELADO = "CANCELADO"
+
+
+class StatusTPM(StrEnum):
+    APROVADO = "APROVADO"
+    ANOMALIA_DETECTADA = "ANOMALIA_DETECTADA"
 
 
 class Prioridade(StrEnum):
@@ -27,13 +35,19 @@ class TipoManutencao(StrEnum):
     PREVENTIVA = "PREVENTIVA"
 
 
-STATUS_ATIVOS = (StatusChamado.ABERTO, StatusChamado.EM_ANDAMENTO)
+STATUS_ATIVOS = (
+    StatusChamado.ABERTO,
+    StatusChamado.EM_ANDAMENTO,
+    StatusChamado.AGUARDANDO_PECA,
+    StatusChamado.AGUARDANDO_LIBERACAO,
+)
 ORDEM_PRIORIDADE = {Prioridade.CRITICA: 1, Prioridade.ALTA: 2, Prioridade.MEDIA: 3, Prioridade.BAIXA: 4}
 
 ROTULOS_STATUS_EQUIPAMENTO = {
     StatusEquipamento.OPERACIONAL: "Funcionando",
     StatusEquipamento.EM_MANUTENCAO: "Em manutenção",
     StatusEquipamento.PARADA: "Indisponível",
+    StatusEquipamento.EM_TESTE_OPERACIONAL: "Em teste operacional",
 }
 
 SETORES_PADRAO = [

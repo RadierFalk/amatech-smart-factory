@@ -35,12 +35,16 @@ def dsh(sessao, criar_usuario, monkeypatch):
         "ope": criar_usuario("OPE-0001", Perfil.OPERADOR, nome="João"),
         "tec": criar_usuario("TEC-2001", Perfil.TECNICO, nome="João Lima"),
         "alm": criar_usuario("ALM-0001", Perfil.ALMOXARIFE, nome="Carlos"),
+        "ali": criar_usuario("ALI-0001", Perfil.ALIMENTADOR, nome="Aline"),
     }
     turnos = [Turno(nome=n, hora_inicio=i, hora_fim=f) for n, i, f in TURNOS_PADRAO]
     sessao.add_all(turnos)
     sessao.add_all(Limite(indicador=i.value, limite_verde=v, limite_amarelo=a, sentido=s.value) for i, v, a, s in LIMITES_PADRAO)
     sessao.add_all(TipoPerda(nome=n) for n in TIPOS_PERDA_PADRAO)
     etapas = {n: Etapa(nome=n, ordem=o) for n, o in ETAPAS_PADRAO}
+    for extra_nome, extra_ordem in (("Aprovado", 85), ("Reprovado", 915)):
+        if extra_nome not in etapas:
+            etapas[extra_nome] = Etapa(nome=extra_nome, ordem=extra_ordem)
     modelos = [Modelo(codigo="N14-I5-8-256", nome="AMT N14"), Modelo(codigo="N16-I7-16-512", nome="AMT N16")]
     estacoes = [Estacao(nome="Teste Funcional"), Estacao(nome="Montagem Final")]
     maquina = Equipamento(codigo_tag="TEST-02", nome="Testador 02", setor="Testes Funcionais")
@@ -48,7 +52,7 @@ def dsh(sessao, criar_usuario, monkeypatch):
     sessao.commit()
     producoes = []
     for i, m in enumerate(modelos, start=1):
-        p = Producao(numero_serie=f"AMT-{i:06d}", id_unica=f"PRD-{i}", modelo_id=m.id, etapa_id=etapas["Em Fila"].id,
+        p = Producao(numero_serie=f"AMT-{i:06d}", id_unica=f"PRD-{i}", modelo_id=m.id, etapa_id=etapas["Em Fila (Kitting)"].id,
                      responsavel_id=u["ope"].id, criado_por_id=u["ope"].id, iniciada_em=manaus(DIA, 6),
                      atualizada_em=manaus(DIA, 6))
         producoes.append(p)
@@ -172,8 +176,9 @@ def test_periodo_invalido(cliente, token_de, dsh):
     assert sem_datas["periodo"] == {"de": "2026-08-16", "ate": "2026-08-16"}  # hoje na fábrica
 
 
-def test_almoxarife_sem_acesso(cliente, token_de, dsh):
-    assert cliente.get("/api/dsh/painel", headers=token_de("ALM-0001")).status_code == 403
+def test_alimentador_sem_acesso_e_almoxarife_com_acesso(cliente, token_de, dsh):
+    assert cliente.get("/api/dsh/painel", headers=token_de("ALI-0001")).status_code == 403
+    assert cliente.get("/api/dsh/painel", headers=token_de("ALM-0001")).status_code == 200
 
 
 # ---------------------------------------------------------------- metas, perdas e planilhas
@@ -281,11 +286,11 @@ def test_historico_de_producao(cliente, token_de, dsh, sessao):
 
 
 def test_aba_producao_lead_time_e_etapas(cliente, token_de, dsh, sessao):
-    # N14 começou às 06:00 e chegou na Expedição às 12:00 (6 h); N16 segue em Em Teste.
+    # N14 começou às 06:00 e chegou na Expedição às 12:00 (6 h); N16 segue em Teste Funcional (FCT).
     sessao.execute(insert(Passagem), [{"producao_id": dsh["producao"][0], "etapa_id": dsh["etapa"]["Expedição"],
                                        "usuario_id": dsh["u"]["ope"].id, "registrada_em": manaus(DIA, 12), "origem": "MANUAL"}])
     sessao.get(Producao, dsh["producao"][0]).etapa_id = dsh["etapa"]["Expedição"]
-    sessao.get(Producao, dsh["producao"][1]).etapa_id = dsh["etapa"]["Em Teste"]
+    sessao.get(Producao, dsh["producao"][1]).etapa_id = dsh["etapa"]["Teste Funcional (FCT)"]
     sessao.commit()
     passagens(sessao, dsh, manaus(DIA, 10), aprovadas=9, reprovadas=1)
     meta(sessao, dsh, 20)
@@ -293,7 +298,7 @@ def test_aba_producao_lead_time_e_etapas(cliente, token_de, dsh, sessao):
     p = painel(cliente, token_de("GES-0001"))
     assert p["lead_time"] == {"minutos": 360, "expedidos": 1, "por_modelo": [{"modelo": "AMT N14", "minutos": 360, "expedidos": 1}]}
     assert p["em_producao"]["total"] == 1
-    assert {e["rotulo"]: e["quantidade"] for e in p["em_producao"]["por_etapa"]}["Em Teste"] == 1
+    assert {e["rotulo"]: e["quantidade"] for e in p["em_producao"]["por_etapa"]}["Teste Funcional (FCT)"] == 1
     assert "Expedição" not in [e["rotulo"] for e in p["em_producao"]["por_etapa"]]
     assert [(l["turno_id"], l["modelo"], l["realizada"], l["meta"]) for l in p["producao_por_turno"]] == [
         (dsh["turno"][0], "AMT N14", 10, 20)]

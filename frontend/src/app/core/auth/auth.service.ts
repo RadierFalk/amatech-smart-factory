@@ -23,8 +23,23 @@ export class AuthService {
 
   readonly token = this._token.asReadonly();
   readonly usuario = this._usuario.asReadonly();
+  readonly usuarioAtual = this.usuario;
   readonly modulos = this._modulos.asReadonly();
   readonly autenticado = computed(() => this._token() !== null && this._usuario() !== null);
+
+  async trocarPersona(matricula: string, senha = 'amatech1234'): Promise<void> {
+    await this.entrar(matricula, senha);
+    await this.carregarModulos();
+  }
+
+  /** Aplica token, usuário e módulos vindos do modo demonstração guiada sem recarregar a página. */
+  aplicarSessaoDemo(token: string, usuario: Usuario, modulos: ModuloERP[]): void {
+    gravar(CHAVE_TOKEN, token);
+    gravar(CHAVE_USUARIO, JSON.stringify(usuario));
+    this._token.set(token);
+    this._usuario.set(usuario);
+    this._modulos.set(modulos);
+  }
 
   async entrar(matricula: string, senha: string): Promise<void> {
     const resposta = await firstValueFrom(

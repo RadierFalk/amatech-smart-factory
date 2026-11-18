@@ -141,6 +141,15 @@ describe('Rastreabilidade', () => {
     expect(botao(el, 'Solicitar a lista do modelo')).toBeDefined();
   });
 
+  it('operador vê aviso operacional, solicita materiais e não manipula etapas nem NCs', async () => {
+    const f = await abrirProducao({ producao: false, solicitar: true });
+    const el: HTMLElement = f.nativeElement;
+    expect(el.querySelector('[formcontrolname=etapa_id]')).toBeNull();
+    expect(el.querySelector('[formcontrolname=descricao_falha]')).toBeNull();
+    expect(el.querySelector('.aviso-operador-processo')?.textContent).toContain('solicitar insumos');
+    expect(botao(el, 'Solicitar a lista do modelo')).toBeDefined();
+  });
+
   it('baixa sugere o que cabe no estoque e só aparece para quem pode baixar', async () => {
     expect(saldo(solicitacao({ quantidade_baixada: 1 }))).toBe(1);
     expect(sugestaoBaixa(solicitacao({ quantidade: 10, estoque: 3 }))).toBe(3);

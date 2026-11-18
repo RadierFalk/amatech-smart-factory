@@ -5,14 +5,20 @@ import { Observable, firstValueFrom } from 'rxjs';
 import { AuthService } from '../../core/auth/auth.service';
 import {
   Baixa,
+  BaixarSolicitacaoEntrada,
   Componente,
+  CTBResposta,
   Etapa,
+  KittingEntrada,
   Modelo,
   OpcoesRas,
+  OrdemProducao,
+  OrdemProducaoCriar,
   PainelRas,
   PermissoesRas,
   Producao,
   ProducaoDetalhe,
+  RecusarSolicitacaoEntrada,
   Relatorio,
   Solicitacao,
   StatusSolicitacao,
@@ -99,6 +105,59 @@ export class RasService {
     return this.http.patch<Modelo>(`${this.base}/modelos/${id}`, dados);
   }
 
+  // ---- ordens de produção e Clear-to-Build (CTB)
+  consultarCTB(modeloId: number, quantidade: number): Observable<CTBResposta> {
+    const params = new HttpParams()
+      .set('modelo_id', String(modeloId))
+      .set('quantidade', String(quantidade));
+    return this.http.get<CTBResposta>(`${this.base}/ordens/ctb`, { params });
+  }
+
+  criarOP(dados: OrdemProducaoCriar): Observable<OrdemProducao> {
+    return this.http.post<OrdemProducao>(`${this.base}/ordens`, dados);
+  }
+
+  listarOPs(filtros: { status_op?: string; modelo_id?: number; limite?: number } = {}): Observable<OrdemProducao[]> {
+    let params = new HttpParams();
+    for (const [chave, valor] of Object.entries(filtros)) {
+      if (valor !== undefined && valor !== null && valor !== '' && valor !== 0) {
+        params = params.set(chave, String(valor));
+      }
+    }
+    return this.http.get<OrdemProducao[]>(`${this.base}/ordens`, { params });
+  }
+
+  obterOP(id: number): Observable<OrdemProducao> {
+    return this.http.get<OrdemProducao>(`${this.base}/ordens/${id}`);
+  }
+
+  executarKitting(opId: number, loteInsumo: string): Observable<OrdemProducao> {
+    const dados: KittingEntrada = { lote_insumo: loteInsumo };
+    return this.http.post<OrdemProducao>(`${this.base}/ordens/${opId}/kitting`, dados);
+  }
+
+  confirmarAbastecimento(opId: number): Observable<OrdemProducao> {
+    return this.http.post<OrdemProducao>(`${this.base}/ordens/${opId}/confirmar-abastecimento`, {});
+  }
+
+  aprovarFAI(opId: number): Observable<OrdemProducao> {
+    return this.http.post<OrdemProducao>(`${this.base}/ordens/${opId}/aprovar-fai`, {});
+  }
+
+  concluirOP(opId: number): Observable<OrdemProducao> {
+    return this.http.post<OrdemProducao>(`${this.base}/ordens/${opId}/concluir`, {});
+  }
+
+  // ---- kitting e picking de solicitações
+  baixarSolicitacao(id: number, dados: BaixarSolicitacaoEntrada): Observable<Baixa> {
+    return this.http.post<Baixa>(`${this.base}/solicitacoes/${id}/baixar`, dados);
+  }
+
+  recusarSolicitacao(id: number, motivo: string): Observable<Solicitacao> {
+    const dados: RecusarSolicitacaoEntrada = { motivo_recusa: motivo };
+    return this.http.post<Solicitacao>(`${this.base}/solicitacoes/${id}/recusar`, dados);
+  }
+
   // ---- produções
   producoes(filtro: { busca?: string; etapa_id?: number; modelo_id?: number } = {}): Observable<Producao[]> {
     let params = new HttpParams();
@@ -112,7 +171,7 @@ export class RasService {
     return this.http.get<ProducaoDetalhe>(`${this.base}/producoes/${id}`);
   }
 
-  criarProducao(dados: { modelo_id: number; responsavel_id: number | null }) {
+  criarProducao(dados: { modelo_id: number; responsavel_id: number | null; golden_sample?: boolean }) {
     return this.http.post<ProducaoDetalhe>(`${this.base}/producoes`, dados);
   }
 

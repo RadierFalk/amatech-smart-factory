@@ -2,6 +2,10 @@
 
 Nada é apagado: máquinas e peças são inativadas (RN07), porque o histórico de OS aponta para elas.
 """
+from decimal import Decimal
+
+from decimal import Decimal
+
 from sqlalchemy import case, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -13,7 +17,8 @@ from app.modulos.manutencao.modelos import Chamado, Equipamento, Peca
 _ORDEM_STATUS = case(
     (Equipamento.status_operacional == StatusEquipamento.PARADA.value, 1),
     (Equipamento.status_operacional == StatusEquipamento.EM_MANUTENCAO.value, 2),
-    else_=3,
+    (Equipamento.status_operacional == StatusEquipamento.EM_TESTE_OPERACIONAL.value, 3),
+    else_=4,
 )
 
 
@@ -111,11 +116,30 @@ def listar_pecas(sessao: Session, incluir_inativas: bool = False) -> list[Peca]:
     return list(sessao.scalars(consulta.order_by(Peca.codigo_peca)))
 
 
-def criar_peca(sessao: Session, *, codigo_peca: str, nome: str, unidade_medida: str) -> Peca:
+def criar_peca(
+    sessao: Session,
+    *,
+    codigo_peca: str,
+    nome: str,
+    unidade_medida: str,
+    estoque_atual: Decimal | None = None,
+    estoque_minimo: Decimal | None = None,
+) -> Peca:
     codigo = codigo_peca.strip().upper()
     if sessao.scalar(select(Peca.id).where(Peca.codigo_peca == codigo)):
         raise ErroNegocio(f"Já existe uma peça cadastrada com o código '{codigo}'.", status=409)
-    peca = Peca(codigo_peca=codigo, nome=nome.strip(), unidade_medida=(unidade_medida or "UN").strip().upper(), ativo=True)
+    est_atual = Decimal(estoque_atual if estoque_atual is not None else "100.00").quantize(Decimal("0.01"))
+    est_min = Decimal(estoque_minimo if estoque_minimo is not None else "5.00").quantize(Decimal("0.01"))
+    if est_atual < 0 or est_min < 0:
+        raise ErroNegocio("Estoque atual e estoque mínimo devem ser maiores ou iguais a zero.", status=422)
+    peca = Peca(
+        codigo_peca=codigo,
+        nome=nome.strip(),
+        unidade_medida=(unidade_medida or "UN").strip().upper(),
+        estoque_atual=est_atual,
+        estoque_minimo=est_min,
+        ativo=True,
+    )
     sessao.add(peca)
     try:
         sessao.flush()
@@ -125,7 +149,14 @@ def criar_peca(sessao: Session, *, codigo_peca: str, nome: str, unidade_medida: 
 
 
 def alterar_peca(
-    sessao: Session, peca_id: int, *, nome: str | None = None, unidade_medida: str | None = None, ativo: bool | None = None
+    sessao: Session,
+    peca_id: int,
+    *,
+    nome: str | None = None,
+    unidade_medida: str | None = None,
+    estoque_atual: Decimal | None = None,
+    estoque_minimo: Decimal | None = None,
+    ativo: bool | None = None,
 ) -> Peca:
     peca = sessao.get(Peca, peca_id)
     if peca is None:
@@ -134,7 +165,29 @@ def alterar_peca(
         peca.nome = nome.strip()
     if unidade_medida is not None:
         peca.unidade_medida = unidade_medida.strip().upper()
+    if estoque_atual is not None:
+        est = Decimal(estoque_atual).quantize(Decimal("0.01"))
+        if est < 0:
+            raise ErroNegocio("O estoque atual não pode ser negativo.", status=422)
+        peca.estoque_atual = est
+    if estoque_minimo is not None:
+        emin = Decimal(estoque_minimo).quantize(Decimal("0.01"))
+        if emin < 0:
+            raise ErroNegocio("O estoque mínimo não pode ser negativo.", status=422)
+        peca.estoque_minimo = emin
     if ativo is not None:
         peca.ativo = ativo
+    sessao.flush()
+    return peca
+
+
+def repor_estoque_peca(sessao: Session, peca_id: int, quantidade: Decimal) -> Peca:
+    qtd = Decimal(quantidade).quantize(Decimal("0.01"))
+    if qtd <= 0:
+        raise ErroNegocio("A quantidade de reposição deve ser maior que zero.", status=422)
+    peca = sessao.get(Peca, peca_id, with_for_update=True)
+    if peca is None:
+        raise NaoEncontrado("Peça não encontrada.")
+    peca.estoque_atual = (Decimal(peca.estoque_atual) + qtd).quantize(Decimal("0.01"))
     sessao.flush()
     return peca

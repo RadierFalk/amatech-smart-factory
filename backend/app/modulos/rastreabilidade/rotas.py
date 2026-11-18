@@ -1,19 +1,6 @@
 """Rotas do módulo de Rastreabilidade (/api/ras).
 
-Permissões por persona. No sistema antigo quase tudo era liberado para qualquer usuário logado; aqui cada
-ação ficou com quem faz esse trabalho na fábrica:
-
-| Ação                                                   | Personas                                      |
-|--------------------------------------------------------|-----------------------------------------------|
-| Painel, produções, materiais, relatórios (consulta)    | todas com acesso ao módulo (rbac.py)          |
-| Criar/editar produção, mudar etapa, não conformidade   | Operador, Inspetor, Supervisor, Administrador |
-| Excluir produção                                       | Supervisor, Administrador                     |
-| Solicitar material                                     | Operador, Almoxarife, Supervisor, Administrador |
-| Baixa de material (estoque)                            | Almoxarife, Administrador (como no antigo)    |
-| Componentes                                            | Almoxarife, Supervisor, Administrador         |
-| Modelos e etapas                                       | Supervisor, Administrador                     |
-
-A rota das máquinas (/api/ras/maquinas/status) não usa login: usa a chave X-API-Key (AMATECH_CHAVE_MAQUINAS).
+Permissões por persona conforme matriz RBAC industrial do PIM.
 """
 import secrets
 from datetime import date
@@ -25,18 +12,21 @@ from app.core.config import obter_configuracao
 from app.core.deps import SessaoDep, UsuarioAtual, exigir_modulo, exigir_perfis
 from app.core.rbac import Modulo, Perfil, tem_acesso
 from app.modulos.auditoria.registro import definir_usuario
-from app.modulos.rastreabilidade import cadastros, materiais, producao, relatorios
+from app.modulos.rastreabilidade import cadastros, materiais, ordens, producao, relatorios
 from app.modulos.rastreabilidade.constantes import ESTOQUE_CRITICO, StatusSolicitacao
 from app.modulos.rastreabilidade.esquemas import (
     AvancarEtapa,
     BaixaCriar,
     BaixaEntrada,
     BaixaSaida,
+    BaixarSolicitacaoEntrada,
+    CTBResposta,
     ComponenteAlterar,
     ComponenteCriar,
     ComponenteSaida,
     EtapaEntrada,
     EtapaSaida,
+    KittingEntrada,
     MaquinaStatus,
     ModeloAlterar,
     ModeloCriar,
@@ -44,12 +34,15 @@ from app.modulos.rastreabilidade.esquemas import (
     NaoConformidadeEntrada,
     NaoConformidadeSaida,
     OpcoesSaida,
+    OrdemProducaoCriar,
+    OrdemProducaoSaida,
     PassagemSaida,
     PermissoesRas,
     ProducaoAlterar,
     ProducaoCriar,
     ProducaoDetalhe,
     ProducaoSaida,
+    RecusarSolicitacaoEntrada,
     SolicitacaoAlterar,
     SolicitacaoCriar,
     SolicitacaoSaida,
@@ -57,11 +50,19 @@ from app.modulos.rastreabilidade.esquemas import (
 from app.modulos.usuarios.modelos import Usuario
 
 P = Perfil
-PRODUCAO = (P.OPERADOR, P.INSPETOR, P.SUPERVISOR, P.ADMINISTRADOR)
+PRODUCAO = (P.LIDER, P.INSPETOR, P.SUPERVISOR, P.ADMINISTRADOR)
+AVANCAR_ETAPA = (P.LIDER, P.INSPETOR, P.SUPERVISOR, P.ADMINISTRADOR)
 GESTAO = (P.SUPERVISOR, P.ADMINISTRADOR)
+MODELOS_ETAPAS = (P.ENGENHEIRO, P.SUPERVISOR, P.ADMINISTRADOR)
 SOLICITAR = (P.OPERADOR, P.ALMOXARIFE, P.SUPERVISOR, P.ADMINISTRADOR)
 BAIXAR = (P.ALMOXARIFE, P.ADMINISTRADOR)
 COMPONENTES = (P.ALMOXARIFE, P.SUPERVISOR, P.ADMINISTRADOR)
+OP_GERENCIAR = (P.PCPM, P.SUPERVISOR, P.ADMINISTRADOR)
+OP_CONSULTAR = (P.PCPM, P.SUPERVISOR, P.ADMINISTRADOR, P.LIDER, P.ALMOXARIFE, P.ALIMENTADOR, P.INSPETOR)
+KITTING = (P.ALMOXARIFE, P.ADMINISTRADOR)
+ABASTECIMENTO = (P.ALIMENTADOR, P.LIDER, P.ADMINISTRADOR)
+FAI = (P.INSPETOR, P.LIDER, P.ADMINISTRADOR)
+CRIAR_PRODUCAO = (P.PCPM, P.ENGENHEIRO, P.ADMINISTRADOR)
 
 
 def _pode(*perfis: Perfil):
@@ -102,7 +103,7 @@ def opcoes(sessao: SessaoDep, usuario: UsuarioAtual):
         limite_estoque_critico=ESTOQUE_CRITICO,
         permissoes=PermissoesRas(
             producao=perfil in PRODUCAO, excluir_producao=perfil in GESTAO, solicitar=perfil in SOLICITAR,
-            baixar=perfil in BAIXAR, componentes=perfil in COMPONENTES, modelos_etapas=perfil in GESTAO,
+            baixar=perfil in BAIXAR, componentes=perfil in COMPONENTES, modelos_etapas=perfil in MODELOS_ETAPAS,
         ),
     )
 
@@ -125,17 +126,17 @@ def listar_etapas(sessao: SessaoDep):
     return [EtapaSaida.de(e) for e in cadastros.listar_etapas(sessao)]
 
 
-@rotas.post("/etapas", response_model=EtapaSaida, status_code=status.HTTP_201_CREATED, dependencies=[_pode(*GESTAO)])
+@rotas.post("/etapas", response_model=EtapaSaida, status_code=status.HTTP_201_CREATED, dependencies=[_pode(*MODELOS_ETAPAS)])
 def criar_etapa(dados: EtapaEntrada, sessao: SessaoDep):
     return EtapaSaida.de(cadastros.criar_etapa(sessao, **dados.model_dump()))
 
 
-@rotas.put("/etapas/{etapa_id}", response_model=EtapaSaida, dependencies=[_pode(*GESTAO)])
+@rotas.put("/etapas/{etapa_id}", response_model=EtapaSaida, dependencies=[_pode(*MODELOS_ETAPAS)])
 def alterar_etapa(etapa_id: int, dados: EtapaEntrada, sessao: SessaoDep):
     return EtapaSaida.de(cadastros.alterar_etapa(sessao, etapa_id, **dados.model_dump()))
 
 
-@rotas.delete("/etapas/{etapa_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[_pode(*GESTAO)])
+@rotas.delete("/etapas/{etapa_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[_pode(*MODELOS_ETAPAS)])
 def excluir_etapa(etapa_id: int, sessao: SessaoDep):
     cadastros.excluir_etapa(sessao, etapa_id)
 
@@ -164,18 +165,87 @@ def listar_modelos(sessao: SessaoDep, incluir_inativos: bool = False):
     return [ModeloSaida.de(m, contagem.get(m.id, 0)) for m in cadastros.listar_modelos(sessao, incluir_inativos)]
 
 
-@rotas.post("/modelos", response_model=ModeloSaida, status_code=status.HTTP_201_CREATED, dependencies=[_pode(*GESTAO)])
+@rotas.post("/modelos", response_model=ModeloSaida, status_code=status.HTTP_201_CREATED, dependencies=[_pode(*MODELOS_ETAPAS)])
 def criar_modelo(dados: ModeloCriar, sessao: SessaoDep):
     m = cadastros.criar_modelo(sessao, codigo=dados.codigo, nome=dados.nome, meta=dados.meta, componentes=dados.lista())
     return ModeloSaida.de(m)
 
 
-@rotas.patch("/modelos/{modelo_id}", response_model=ModeloSaida, dependencies=[_pode(*GESTAO)])
+@rotas.patch("/modelos/{modelo_id}", response_model=ModeloSaida, dependencies=[_pode(*MODELOS_ETAPAS)])
 def alterar_modelo(modelo_id: int, dados: ModeloAlterar, sessao: SessaoDep):
     valores = dados.model_dump(exclude_unset=True, exclude={"componentes"})
     lista = [(i.componente_id, i.quantidade) for i in dados.componentes] if dados.componentes is not None else None
     m = cadastros.alterar_modelo(sessao, modelo_id, componentes=lista, **valores)
     return ModeloSaida.de(m, cadastros.producoes_por_modelo(sessao).get(m.id, 0))
+
+
+# ---------------------------------------------------------------- ordens de produção (OP / CTB)
+
+
+@rotas.get("/ordens/ctb", response_model=CTBResposta, dependencies=[_pode(*OP_GERENCIAR)])
+def consultar_ctb(sessao: SessaoDep, modelo_id: int, quantidade: int = Query(1, ge=1)):
+    """Simulação e validação de Clear-to-Build (CTB) antes da abertura de OP (US-PCPM-01)."""
+    return ordens.verificar_ctb(sessao, modelo_id=modelo_id, quantidade=quantidade)
+
+
+@rotas.post("/ordens", response_model=OrdemProducaoSaida, status_code=status.HTTP_201_CREATED,
+            dependencies=[_pode(*OP_GERENCIAR)])
+def criar_ordem_producao(dados: OrdemProducaoCriar, sessao: SessaoDep, usuario: UsuarioAtual):
+    """Criação e liberação de OP com lote serializado consecutivo e kitting (US-PCPM-02)."""
+    op = ordens.criar_op(
+        sessao,
+        usuario,
+        modelo_id=dados.modelo_id,
+        quantidade_meta=dados.quantidade_meta,
+        data_planejada=dados.data_planejada,
+        turno_id=dados.turno_id,
+        codigo_op=dados.codigo_op,
+    )
+    return OrdemProducaoSaida.de(op)
+
+
+@rotas.get("/ordens", response_model=list[OrdemProducaoSaida], dependencies=[_pode(*OP_CONSULTAR)])
+def listar_ordens_producao(
+    sessao: SessaoDep,
+    status_op: str | None = None,
+    modelo_id: int | None = None,
+    limite: int = Query(500, ge=1, le=2000),
+):
+    return [OrdemProducaoSaida.de(op) for op in ordens.listar_ops(sessao, status_op=status_op, modelo_id=modelo_id, limite=limite)]
+
+
+@rotas.get("/ordens/{op_id}", response_model=OrdemProducaoSaida, dependencies=[_pode(*OP_CONSULTAR)])
+def obter_ordem_producao(op_id: int, sessao: SessaoDep):
+    return OrdemProducaoSaida.de(ordens.obter_op(sessao, op_id))
+
+
+@rotas.post("/ordens/{op_id}/kitting", response_model=OrdemProducaoSaida, dependencies=[_pode(*KITTING)])
+def executar_kitting(op_id: int, dados: KittingEntrada, sessao: SessaoDep, usuario: UsuarioAtual):
+    """Baixar kit da OP com lote_insumo obrigatório pelo almoxarifado (US-ALM-02)."""
+    op = ordens.executar_kitting(sessao, usuario, op_id=op_id, lote_insumo=dados.lote_insumo)
+    return OrdemProducaoSaida.de(op)
+
+
+@rotas.post("/ordens/{op_id}/confirmar-abastecimento", response_model=OrdemProducaoSaida,
+            dependencies=[_pode(*ABASTECIMENTO)])
+def confirmar_abastecimento(op_id: int, sessao: SessaoDep, usuario: UsuarioAtual):
+    """Alimentador confirma abastecimento físico na linha e avança para LIBERADA_SETUP (US-ALI-02)."""
+    op = ordens.confirmar_abastecimento(sessao, usuario, op_id=op_id)
+    return OrdemProducaoSaida.de(op)
+
+
+@rotas.post("/ordens/{op_id}/aprovar-fai", response_model=OrdemProducaoSaida, dependencies=[_pode(*FAI)])
+def aprovar_fai(op_id: int, sessao: SessaoDep, usuario: UsuarioAtual):
+    """Qualidade/Líder aprova inspeção de 1ª peça (FAI) liberando para EM_PRODUCAO (US-QUA-01)."""
+    op = ordens.aprovar_fai(sessao, usuario, op_id=op_id)
+    return OrdemProducaoSaida.de(op)
+
+
+@rotas.post("/ordens/{op_id}/concluir", response_model=OrdemProducaoSaida, dependencies=[_pode(*OP_GERENCIAR)])
+def concluir_ordem_producao(op_id: int, sessao: SessaoDep, usuario: UsuarioAtual):
+    """PCPM/Gestão conclui Ordem de Produção encerrada."""
+    op = ordens.concluir_op(sessao, usuario, op_id=op_id)
+    return OrdemProducaoSaida.de(op)
 
 
 # ---------------------------------------------------------------- produções
@@ -197,8 +267,15 @@ def obter_producao(producao_id: int, sessao: SessaoDep):
     return _detalhe(sessao, producao.obter(sessao, producao_id))
 
 
-@rotas.post("/producoes", response_model=ProducaoDetalhe, status_code=status.HTTP_201_CREATED, dependencies=[_pode(*PRODUCAO)])
+@rotas.post("/producoes", response_model=ProducaoDetalhe, status_code=status.HTTP_201_CREATED,
+            dependencies=[_pode(*CRIAR_PRODUCAO)])
 def criar_producao(dados: ProducaoCriar, sessao: SessaoDep, usuario: UsuarioAtual):
+    """Criação unitária avulsa restrita a protótipos / lotes piloto (Golden Sample) por PCPM/ENG/ADM."""
+    if not dados.golden_sample:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "Criação unitária avulsa restrita a protótipos / lotes piloto (Golden Sample). Informe golden_sample=True.",
+        )
     return _detalhe(sessao, producao.criar(sessao, usuario, **dados.model_dump()))
 
 
@@ -212,7 +289,7 @@ def excluir_producao(producao_id: int, sessao: SessaoDep):
     producao.excluir(sessao, producao_id)
 
 
-@rotas.post("/producoes/{producao_id}/etapa", response_model=ProducaoDetalhe, dependencies=[_pode(*PRODUCAO)])
+@rotas.post("/producoes/{producao_id}/etapa", response_model=ProducaoDetalhe, dependencies=[_pode(*AVANCAR_ETAPA)])
 def avancar_etapa(producao_id: int, dados: AvancarEtapa, sessao: SessaoDep, usuario: UsuarioAtual):
     return _detalhe(sessao, producao.avancar_etapa(sessao, producao_id, usuario, **dados.model_dump()))
 
@@ -253,6 +330,25 @@ def alterar_solicitacao(solicitacao_id: int, dados: SolicitacaoAlterar, sessao: 
 @rotas.delete("/solicitacoes/{solicitacao_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[_pode(*SOLICITAR)])
 def excluir_solicitacao(solicitacao_id: int, sessao: SessaoDep):
     materiais.excluir_solicitacao(sessao, solicitacao_id)
+
+
+@rotas.post("/solicitacoes/{solicitacao_id}/baixar", response_model=BaixaSaida, status_code=status.HTTP_201_CREATED,
+            dependencies=[_pode(*BAIXAR)])
+def baixar_solicitacao(solicitacao_id: int, dados: BaixarSolicitacaoEntrada, sessao: SessaoDep, usuario: UsuarioAtual):
+    """Atender solicitação na fila de picking com lote_insumo e origem_fiscal (US-ALM-04)."""
+    return BaixaSaida.de(materiais.baixar_solicitacao(
+        sessao, usuario, solicitacao_id=solicitacao_id, quantidade=dados.quantidade,
+        lote_insumo=dados.lote_insumo, origem_fiscal=dados.origem_fiscal,
+    ))
+
+
+@rotas.post("/solicitacoes/{solicitacao_id}/recusar", response_model=SolicitacaoSaida,
+            dependencies=[_pode(*BAIXAR)])
+def recusar_solicitacao(solicitacao_id: int, dados: RecusarSolicitacaoEntrada, sessao: SessaoDep, usuario: UsuarioAtual):
+    """Recusar solicitação de insumo com motivo_recusa (US-ALM-04)."""
+    return SolicitacaoSaida.de(materiais.recusar_solicitacao(
+        sessao, usuario, solicitacao_id=solicitacao_id, motivo_recusa=dados.motivo_recusa
+    ))
 
 
 @rotas.get("/baixas", response_model=list[BaixaSaida])

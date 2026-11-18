@@ -129,18 +129,108 @@ def _validar(s: Solicitacao, componente: Componente, nova: int, antiga: int = 0)
         raise ErroNegocio(f"Estoque insuficiente: disponível {disponivel}, solicitado {nova}.", status=409)
 
 
-def criar_baixa(sessao: Session, executor: Usuario, *, solicitacao_id: int, quantidade: int) -> Baixa:
+def criar_baixa(
+    sessao: Session,
+    executor: Usuario,
+    *,
+    solicitacao_id: int,
+    quantidade: int,
+    lote_insumo: str | None = None,
+    origem_fiscal: str | None = None,
+) -> Baixa:
     s = obter_solicitacao(sessao, solicitacao_id)
-    if s.status == StatusSolicitacao.CANCELADA:
+    if s.status == StatusSolicitacao.CANCELADA.value:
         raise ErroNegocio("Não é possível dar baixa em solicitação cancelada.", status=409)
     componente = _travar_componente(sessao, s.componente_id)
     _validar(s, componente, quantidade)
-    baixa = Baixa(solicitacao_id=s.id, usuario_id=executor.id, quantidade=quantidade, registrada_em=tempo.agora())
+    fiscal = origem_fiscal or componente.origem_fiscal
+    baixa = Baixa(
+        solicitacao_id=s.id,
+        usuario_id=executor.id,
+        quantidade=quantidade,
+        lote_insumo=lote_insumo or s.lote_insumo,
+        origem_fiscal=fiscal,
+        registrada_em=tempo.agora(),
+    )
     sessao.add(baixa)
     componente.estoque -= quantidade
+    if lote_insumo:
+        s.lote_insumo = lote_insumo
+    if fiscal:
+        s.origem_fiscal = fiscal
     _recalcular_status(sessao, s)
     sessao.flush()
     return baixa
+
+
+def baixar_solicitacao(
+    sessao: Session,
+    executor: Usuario,
+    *,
+    solicitacao_id: int,
+    quantidade: int,
+    lote_insumo: str,
+    origem_fiscal: str | None = None,
+) -> Baixa:
+    """Atende uma solicitação na fila de picking registrando lote_insumo e origem_fiscal (US-ALM-04)."""
+    if not lote_insumo or not lote_insumo.strip():
+        raise ErroNegocio("lote_insumo é obrigatório para rastreabilidade fiscal LTAI/SUFRAMA", status=422)
+    s = obter_solicitacao(sessao, solicitacao_id)
+    if s.status == StatusSolicitacao.CANCELADA.value:
+        raise ErroNegocio("Não é possível dar baixa em solicitação cancelada.", status=409)
+    componente = _travar_componente(sessao, s.componente_id)
+    _validar(s, componente, quantidade)
+    lote_limpo = lote_insumo.strip()
+    fiscal = origem_fiscal or componente.origem_fiscal
+    baixa = Baixa(
+        solicitacao_id=s.id,
+        usuario_id=executor.id,
+        quantidade=quantidade,
+        lote_insumo=lote_limpo,
+        origem_fiscal=fiscal,
+        registrada_em=tempo.agora(),
+    )
+    sessao.add(baixa)
+    componente.estoque -= quantidade
+    s.lote_insumo = lote_limpo
+    s.origem_fiscal = fiscal
+    _recalcular_status(sessao, s)
+    if s.ocorrencia_id is not None and s.status == StatusSolicitacao.ATENDIDA.value:
+        from app.modulos.qualidade.modelos import Ocorrencia  # noqa: PLC0415
+
+        oc = sessao.get(Ocorrencia, s.ocorrencia_id)
+        if oc is not None and oc.disposicao == "AGUARDANDO_COMPONENTE":
+            oc.disposicao = "EM_REPARO"
+    sessao.flush()
+    return baixa
+
+
+def recusar_solicitacao(
+    sessao: Session,
+    executor: Usuario,
+    *,
+    solicitacao_id: int,
+    motivo_recusa: str,
+) -> Solicitacao:
+    """Recusa uma solicitação de material informando o motivo (US-ALM-04)."""
+    if not motivo_recusa or not motivo_recusa.strip():
+        raise ErroNegocio("Motivo de recusa é obrigatório.", status=422)
+    s = obter_solicitacao(sessao, solicitacao_id)
+    if s.status == StatusSolicitacao.CANCELADA.value:
+        raise ErroNegocio("Solicitação já está cancelada.", status=409)
+    if s.status == StatusSolicitacao.ATENDIDA.value or s.quantidade_baixada > 0:
+        raise ErroNegocio("Não é possível recusar solicitação que já possui baixas / foi atendida.", status=409)
+    s.motivo_recusa = motivo_recusa.strip()
+    s.status = StatusSolicitacao.CANCELADA.value
+    if s.ocorrencia_id is not None:
+        from app.modulos.qualidade.modelos import Ocorrencia  # noqa: PLC0415
+
+        oc = sessao.get(Ocorrencia, s.ocorrencia_id)
+        if oc is not None and oc.disposicao == "AGUARDANDO_COMPONENTE":
+            oc.disposicao = "EM_REPARO"
+    sessao.flush()
+    return s
+
 
 
 def _obter_baixa(sessao: Session, baixa_id: int) -> Baixa:

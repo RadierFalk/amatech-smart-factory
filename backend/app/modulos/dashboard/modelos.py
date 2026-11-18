@@ -25,8 +25,8 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.db import Base
 from app.modulos.dashboard.constantes import Indicador, Sentido
-from app.modulos.qualidade.modelos import Estacao
-from app.modulos.rastreabilidade.modelos import Modelo
+from app.modulos.qualidade.modelos import Estacao, Ocorrencia
+from app.modulos.rastreabilidade.modelos import Componente, Modelo
 from app.modulos.usuarios.modelos import Usuario
 
 
@@ -96,13 +96,16 @@ class TipoPerda(Base):
     ativo: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
 
 
+ORIGENS_PERDA = ("manual", "csv", "automatico_reparo", "automatico_mrb")
+
+
 class Perda(Base):
     """Material perdido na linha (RF15, RN07)."""
 
     __tablename__ = "perdas"
     __table_args__ = (
         CheckConstraint("quantidade > 0", name="quantidade_positiva"),
-        CheckConstraint("origem IN ('manual', 'csv')", name="origem_valida"),
+        CheckConstraint("origem IN ('manual', 'csv', 'automatico_reparo', 'automatico_mrb')", name="origem_valida"),
         Index("ix_perdas_data", "data"),
         {"schema": "dsh"},
     )
@@ -115,7 +118,10 @@ class Perda(Base):
     tipo_perda_id: Mapped[int] = mapped_column(ForeignKey("dsh.tipos_perda.id"))
     quantidade: Mapped[int] = mapped_column(Integer)
     observacao: Mapped[str | None] = mapped_column(Text)
-    origem: Mapped[str] = mapped_column(String(10), default="manual", server_default="manual")
+    origem: Mapped[str] = mapped_column(String(30), default="manual", server_default="manual")
+    ocorrencia_id: Mapped[int | None] = mapped_column(ForeignKey("qld.ocorrencias.id", ondelete="SET NULL"), nullable=True)
+    componente_id: Mapped[int | None] = mapped_column(ForeignKey("ras.componentes.id", ondelete="SET NULL"), nullable=True)
+    lote_insumo: Mapped[str | None] = mapped_column(String(50), nullable=True)
     registrado_por_id: Mapped[int] = mapped_column(ForeignKey("usr.usuarios.id"))
     registrado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
@@ -123,4 +129,6 @@ class Perda(Base):
     estacao: Mapped[Estacao] = relationship(lazy="joined")
     modelo: Mapped[Modelo] = relationship(lazy="joined")
     tipo: Mapped[TipoPerda] = relationship(lazy="joined")
+    ocorrencia: Mapped[Ocorrencia | None] = relationship(lazy="select")
+    componente: Mapped[Componente | None] = relationship(lazy="select")
     registrado_por: Mapped[Usuario] = relationship(lazy="joined")

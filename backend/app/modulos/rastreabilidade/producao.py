@@ -25,12 +25,14 @@ from app.modulos.rastreabilidade.constantes import (
     ORDEM_LATERAL,
     PREFIXO_SERIE,
     Origem,
+    StatusOP,
 )
 from app.modulos.rastreabilidade.modelos import (
     Baixa,
     Etapa,
     Modelo,
     NaoConformidade,
+    OrdemProducao,
     Passagem,
     Producao,
     Solicitacao,
@@ -128,7 +130,14 @@ def _modelo_ativo(sessao: Session, modelo_id: int) -> Modelo:
     return m
 
 
-def criar(sessao: Session, executor: Usuario, *, modelo_id: int, responsavel_id: int | None = None) -> Producao:
+def criar(
+    sessao: Session,
+    executor: Usuario,
+    *,
+    modelo_id: int,
+    responsavel_id: int | None = None,
+    golden_sample: bool = False,
+) -> Producao:
     _modelo_ativo(sessao, modelo_id)
     principais = listar_etapas(sessao)
     if not principais:
@@ -139,6 +148,7 @@ def criar(sessao: Session, executor: Usuario, *, modelo_id: int, responsavel_id:
     producao = Producao(
         numero_serie=f"TMP-{uuid4().hex[:20]}", id_unica=f"TMP-{uuid4().hex}", modelo_id=modelo_id,
         etapa_id=principais[0].id, responsavel_id=responsavel.id, criado_por_id=executor.id,
+        golden_sample=golden_sample,
         iniciada_em=agora, atualizada_em=agora,
     )
     sessao.add(producao)
@@ -195,11 +205,29 @@ def avancar_etapa(
     producao = sessao.get(Producao, producao_id, with_for_update={"of": Producao})
     if producao is None:
         raise NaoEncontrado("Produção não encontrada.")
+    if producao.ordem_producao_id is not None:
+        op = sessao.get(OrdemProducao, producao.ordem_producao_id)
+        if op is not None and (op.status_op != StatusOP.EM_PRODUCAO.value or op.fai_aprovado_por_id is None):
+            raise ErroNegocio(
+                f"Produção bloqueada: a Ordem de Produção {op.codigo_op} aguarda aprovação da Primeira Peça (FAI) pela Qualidade.",
+                status=409,
+            )
     etapa = sessao.get(Etapa, etapa_id)
     if etapa is None:
         raise ErroNegocio("Etapa inválida.", status=422)
     if producao.etapa_id == etapa_id:
         raise ErroNegocio("A produção já está nesta etapa.", status=409)
+    etapa_atual = producao.etapa or sessao.get(Etapa, producao.etapa_id)
+    if (
+        producao.ordem_producao_id is not None
+        and etapa_atual is not None
+        and etapa_atual.ordem == 1
+        and etapa.ordem > 10
+    ):
+        raise ErroNegocio(
+            "Check-in inicial da Ordem de Produção deve ser realizado na etapa SMT.",
+            status=409,
+        )
     responsavel = _usuario(sessao, responsavel_id) or sessao.get(Usuario, producao.responsavel_id) or executor
     reprovar = etapa.nome.strip().lower() == ETAPA_REPROVADO.lower()
     falha, motivo = (descricao_falha or "").strip(), (motivo_reprovacao or "").strip()
@@ -302,6 +330,7 @@ def aplicar_inspecao(
             avancar_etapa(sessao, producao.id, executor, etapa_id=etapa.id, origem=Origem.QUALIDADE, **extra)
 
     if situacao in ("REPROVADO", "EM_REPROCESSO"):
+        producao.aprovado_primeira_vez = False
         if _ja_registrada(sessao, origem_sistema, id_externo):
             return ResultadoIntegracao("sucesso", f"Rastreabilidade: a reprovação de {serie} já estava registrada.")
         ja_reprovado = producao.etapa.nome.strip().lower() == ETAPA_REPROVADO.lower()

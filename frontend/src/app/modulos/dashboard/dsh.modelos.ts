@@ -80,6 +80,54 @@ export interface Painel {
   qualidade: Qualidade;
   manutencao: Manutencao;
   materiais: Materiais;
+  oee?: {
+    oee_pct: number | null;
+    disponibilidade_pct: number | null;
+    performance_pct: number | null;
+    qualidade_pct: number | null;
+    unidades_boas: number;
+    unidades_reprovadas: number;
+  };
+  qualidade_pim?: {
+    unidades_avaliadas: number;
+    fpy_aprovadas: number;
+    fpy_pct: number | null;
+    reprocessadas: number;
+    retrabalho_pct: number | null;
+    scrap: number;
+    scrap_pct: number | null;
+    em_reparo: number;
+    em_quarentena_mrb: number;
+    perdas_automaticas: number;
+    perdas_manuais: number;
+  };
+  quadro_hora_a_hora?: {
+    hora: string;
+    turno: string;
+    meta_hora: number;
+    realizada: number;
+    aprovada: number;
+    reprovada: number;
+    acumulado: number;
+  }[];
+  conformidade_ppb?: {
+    ppb_zfm: number;
+    nacional: number;
+    importado: number;
+    total_baixas: number;
+    unidades_ns_ativo: number;
+    unidades_conformes_ltai: number;
+    unidades_expedidas: number;
+    rastreabilidade_completa_pct: number;
+  };
+  detalhamento_paradas?: {
+    reparo_tecnico_minutos: number;
+    espera_peca_minutos: number;
+    tryout_minutos: number;
+    preventivas_total: number;
+    corretivas_total: number;
+    aguardando_liberacao_agora: number;
+  };
 }
 
 export interface Qualidade {

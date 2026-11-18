@@ -4,18 +4,35 @@ import { Observable, firstValueFrom } from 'rxjs';
 
 import { AuthService } from '../../core/auth/auth.service';
 import {
+  Acao5W2H,
+  CausaDefeitoReparo,
+  CausaRaiz6M,
   Classificacao,
+  ComponenteAproveitado,
+  ComponenteResumoRas,
+  DecisaoMRB,
+  DecisaoMRBTipo,
+  DisposicaoOcorrencia,
   IndicadoresQld,
   ItemCadastro,
+  LaudoReparo,
   Maquina,
   Notebook,
   Ocorrencia,
   OcorrenciaEntrada,
   OpcoesQld,
+  OpcoesRasResumo,
+  PainelMRB,
+  PainelReparo,
+  ParecerReparo,
   PermissoesQld,
+  PlanoAcao8D,
   Produto,
   RegistroSaida,
+  ResultadoReteste,
   SituacaoProduto,
+  SolicitacaoReparoSaida,
+  StatusAcao5W2H,
   StatusOcorrencia,
 } from './qld.modelos';
 
@@ -123,6 +140,104 @@ export class QldService {
     if (de) params = params.set('de', de);
     if (ate) params = params.set('ate', ate);
     return this.http.get<IndicadoresQld>(`${this.base}/indicadores`, { params });
+  }
+
+  // ---- Fase 3: Bancada de Reparo (910/920), US-REP-05, Reteste (930), MRB (940/990) e 8D/5W2H
+  reparos(disposicao?: DisposicaoOcorrencia | null): Observable<PainelReparo> {
+    const params = disposicao ? new HttpParams().set('disposicao', disposicao) : undefined;
+    return this.http.get<PainelReparo>(`${this.base}/reparos`, { params });
+  }
+
+  assumirReparo(ocorrenciaId: number) {
+    return this.http.post<LaudoReparo>(`${this.base}/reparos/${ocorrenciaId}/assumir`, {});
+  }
+
+  solicitarComponenteReparo(
+    laudoId: number,
+    dados: { componente_id: number; quantidade: number; justificativa: string },
+  ) {
+    return this.http.post<SolicitacaoReparoSaida>(`${this.base}/reparos/${laudoId}/solicitar-componente`, dados);
+  }
+
+  concluirReparo(
+    laudoId: number,
+    dados: {
+      diagnostico_defeito: string;
+      causa_defeito: CausaDefeitoReparo;
+      acao_reparo: string;
+      parecer_reparo: ParecerReparo;
+      componente_substituido_id?: number | null;
+      quantidade_componente?: number;
+      lote_insumo?: string | null;
+    },
+  ) {
+    return this.http.post<LaudoReparo>(`${this.base}/reparos/${laudoId}/concluir`, dados);
+  }
+
+  registrarReteste(
+    laudoId: number,
+    dados: { resultado: ResultadoReteste; observacao: string; estacao_retorno_id?: number | null },
+  ) {
+    return this.http.post<LaudoReparo>(`${this.base}/reparos/${laudoId}/reteste`, dados);
+  }
+
+  mrb(): Observable<PainelMRB> {
+    return this.http.get<PainelMRB>(`${this.base}/mrb`);
+  }
+
+  decidirMrb(
+    ocorrenciaId: number,
+    dados: {
+      decisao: DecisaoMRBTipo;
+      justificativa_tecnica: string;
+      componentes_aproveitados: ComponenteAproveitado[];
+    },
+  ) {
+    return this.http.post<DecisaoMRB>(`${this.base}/mrb/${ocorrenciaId}/decidir`, dados);
+  }
+
+  planosAcao(): Observable<PlanoAcao8D[]> {
+    return this.http.get<PlanoAcao8D[]>(`${this.base}/planos-acao`);
+  }
+
+  criarPlanoAcao(dados: {
+    ocorrencia_id: number;
+    acao_contencao_d3: string;
+    causa_raiz_6m: CausaRaiz6M;
+    cinco_porques: string;
+  }) {
+    return this.http.post<PlanoAcao8D>(`${this.base}/planos-acao`, dados);
+  }
+
+  adicionarAcao5w2h(
+    planoId: number,
+    dados: {
+      o_que: string;
+      por_que: string;
+      onde: string;
+      quando?: string | null;
+      quem_id: number;
+      como: string;
+      quanto_custa: number;
+    },
+  ) {
+    return this.http.post<PlanoAcao8D>(`${this.base}/planos-acao/${planoId}/acoes`, dados);
+  }
+
+  atualizarAcao5w2h(planoId: number, acaoId: number, status: StatusAcao5W2H) {
+    return this.http.patch<PlanoAcao8D>(`${this.base}/planos-acao/${planoId}/acoes/${acaoId}`, { status });
+  }
+
+  verificarEficacia(planoId: number, dados: { eficaz: boolean; parecer_eficacia: string }) {
+    return this.http.post<PlanoAcao8D>(`${this.base}/planos-acao/${planoId}/verificar-eficacia`, dados);
+  }
+
+  componentesRas(): Observable<ComponenteResumoRas[]> {
+    return this.http.get<ComponenteResumoRas[]>('/api/ras/componentes');
+  }
+
+  opcoesRas(): Observable<OpcoesRasResumo> {
+    return this.http.get<OpcoesRasResumo>('/api/ras/opcoes');
   }
 
   private inativos(incluir: boolean): HttpParams | undefined {

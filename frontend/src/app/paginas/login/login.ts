@@ -3,21 +3,14 @@ import { NonNullableFormBuilder, ReactiveFormsModule, Validators } from '@angula
 import { Router } from '@angular/router';
 
 import { AuthService } from '../../core/auth/auth.service';
+import { DemoTourService } from '../../core/demo/demo-tour.service';
 import { mensagemDeErro } from '../../core/erros';
+import { PERSONAS_DEMO_LISTA, PersonaDemoInfo } from '../../core/modelos';
 import { Marca } from '../../shared/marca';
 
 /** Contas de demonstração (README). Desligue em produção trocando para `false`. */
 export const MOSTRAR_PERSONAS_DEMO = true;
 const SENHA_DEMO = 'amatech1234';
-
-const PERSONAS_DEMO = [
-  { matricula: 'ADM-0001', rotulo: 'Administrador' },
-  { matricula: 'GES-0001', rotulo: 'Supervisor' },
-  { matricula: 'OPE-0001', rotulo: 'Operador' },
-  { matricula: 'QUA-0001', rotulo: 'Inspetor QLD' },
-  { matricula: 'TEC-2001', rotulo: 'Técnico MNT' },
-  { matricula: 'ALM-0001', rotulo: 'Almoxarife' },
-];
 
 @Component({
   selector: 'am-login',
@@ -27,6 +20,7 @@ const PERSONAS_DEMO = [
 })
 export class Login {
   private readonly auth = inject(AuthService);
+  private readonly demo = inject(DemoTourService);
   private readonly router = inject(Router);
 
   protected readonly form = inject(NonNullableFormBuilder).group({
@@ -35,7 +29,7 @@ export class Login {
   });
   protected readonly enviando = signal(false);
   protected readonly erro = signal<string | null>(null);
-  protected readonly personas = MOSTRAR_PERSONAS_DEMO ? PERSONAS_DEMO : [];
+  protected readonly personas: PersonaDemoInfo[] = MOSTRAR_PERSONAS_DEMO ? PERSONAS_DEMO_LISTA : [];
 
   protected async entrar(): Promise<void> {
     if (this.form.invalid) {
@@ -50,6 +44,18 @@ export class Login {
   protected async entrarComo(matricula: string): Promise<void> {
     this.form.setValue({ matricula, senha: SENHA_DEMO });
     await this.autenticar(matricula, SENHA_DEMO);
+  }
+
+  protected async iniciarDemoAnimada(): Promise<void> {
+    this.enviando.set(true);
+    this.erro.set(null);
+    try {
+      await this.demo.iniciarDemonstracao();
+      const err = this.demo.erro();
+      if (err) this.erro.set(err);
+    } finally {
+      this.enviando.set(false);
+    }
   }
 
   private async autenticar(matricula: string, senha: string): Promise<void> {

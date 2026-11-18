@@ -4,10 +4,10 @@ import { NonNullableFormBuilder, ReactiveFormsModule, Validators } from '@angula
 import { Router, RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 
+import { AuthService } from '../../../core/auth/auth.service';
 import { mensagemDeErro } from '../../../core/erros';
 import { Etiqueta } from '../../../shared/etiqueta';
-import { FUSO_FABRICA } from '../../manutencao/mnt.modelos';
-import { Modelo, Producao } from '../ras.modelos';
+import { FUSO_FABRICA, Modelo, Producao } from '../ras.modelos';
 import { RasService } from '../ras.service';
 
 /** Lista de produções (busca por série, ID ou modelo) e início de uma produção nova. */
@@ -24,17 +24,34 @@ import { RasService } from '../ras.service';
         </div>
       </div>
 
-      @if (permissoes()?.producao) {
+      @if (podeCriarAvulsa()) {
         <form class="cartao nova" [formGroup]="formNova" (ngSubmit)="iniciar()" novalidate>
-          <h2 class="titulo-secao largura-total">Iniciar produção</h2>
+          <h2 class="titulo-secao largura-total">Iniciar produção avulsa (Golden Sample)</h2>
+          <p class="legenda largura-total">
+            A criação unitária avulsa é restrita a protótipos e lotes piloto (Golden Sample) por PCPM e Engenharia.
+            Produções seriadas de linha devem ser abertas via
+            <a routerLink="/rastreabilidade/ordens">Ordens de Produção</a>.
+          </p>
           <label class="campo"><span>Modelo</span>
             <select formControlName="modelo_id"><option [ngValue]="0" disabled>Selecione…</option>
               @for (m of modelos(); track m.id) { <option [ngValue]="m.id">{{ m.nome }} · {{ m.codigo }}</option> }</select></label>
           <label class="campo"><span>Responsável pela etapa</span>
             <select formControlName="responsavel_id"><option [ngValue]="0">Eu mesmo(a)</option>
               @for (r of responsaveis(); track r.id) { <option [ngValue]="r.id">{{ r.nome }} ({{ r.matricula }})</option> }</select></label>
-          <div class="botao"><button type="submit" class="btn primario" [disabled]="ocupado()">Iniciar e gerar nº de série</button></div>
+          <label class="campo-checkbox largura-total" style="display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-2);">
+            <input type="checkbox" formControlName="golden_sample" />
+            <span><strong>Confirmo que esta unidade é um Protótipo / Lote Piloto (Golden Sample)</strong></span>
+          </label>
+          <div class="botao"><button type="submit" class="btn primario" [disabled]="ocupado() || formNova.invalid">Iniciar Golden Sample</button></div>
         </form>
+      } @else {
+        <div class="cartao">
+          <p class="legenda">
+            <strong>Aviso de Linha:</strong> A criação avulsa de notebooks está bloqueada para operadores de produção.
+            As unidades serializadas devem ser consultadas na lista abaixo ou acompanhadas via
+            <a routerLink="/rastreabilidade/ordens">Ordens de Produção</a>.
+          </p>
+        </div>
       }
 
       <form class="cartao filtros" [formGroup]="form" (ngSubmit)="buscar()">
@@ -87,6 +104,7 @@ import { RasService } from '../ras.service';
 })
 export class Producoes implements OnInit {
   private readonly ras = inject(RasService);
+  private readonly auth = inject(AuthService);
   private readonly router = inject(Router);
   private readonly fb = inject(NonNullableFormBuilder);
   protected readonly fuso = FUSO_FABRICA;
@@ -100,8 +118,21 @@ export class Producoes implements OnInit {
   protected readonly etapas = computed(() => this.ras.opcoes()?.etapas ?? []);
   protected readonly responsaveis = computed(() => this.ras.opcoes()?.responsaveis ?? []);
 
+  protected readonly podeCriarAvulsa = computed(() => {
+    const p = this.auth.usuario()?.perfil;
+    return (
+      p === 'Analista de PCPM' ||
+      p === 'Engenheiro de Processo e Qualidade' ||
+      p === 'Administrador'
+    );
+  });
+
   protected readonly form = this.fb.group({ busca: '', etapa_id: 0, modelo_id: 0 });
-  protected readonly formNova = this.fb.group({ modelo_id: [0, Validators.min(1)], responsavel_id: 0 });
+  protected readonly formNova = this.fb.group({
+    modelo_id: [0, Validators.min(1)],
+    responsavel_id: 0,
+    golden_sample: [false, Validators.requiredTrue],
+  });
 
   async ngOnInit(): Promise<void> {
     try {
@@ -130,16 +161,22 @@ export class Producoes implements OnInit {
 
   protected async iniciar(): Promise<void> {
     if (this.formNova.invalid) {
-      this.erro.set('Escolha o modelo do notebook.');
+      this.erro.set('Escolha o modelo e confirme a marcação obrigatória de Protótipo / Lote Piloto (Golden Sample).');
       return;
     }
     const f = this.formNova.getRawValue();
     this.ocupado.set(true);
     this.erro.set(null);
     try {
-      const p = await firstValueFrom(this.ras.criarProducao({ modelo_id: f.modelo_id, responsavel_id: f.responsavel_id || null }));
+      const p = await firstValueFrom(
+        this.ras.criarProducao({
+          modelo_id: f.modelo_id,
+          responsavel_id: f.responsavel_id || null,
+          golden_sample: f.golden_sample,
+        })
+      );
       await this.router.navigate(['/rastreabilidade/producoes', p.id], {
-        state: { aviso: `Produção iniciada: ${p.numero_serie} (${p.id_unica}).` },
+        state: { aviso: `Produção Golden Sample iniciada: ${p.numero_serie} (${p.id_unica}).` },
       });
     } catch (e) {
       this.erro.set(mensagemDeErro(e));

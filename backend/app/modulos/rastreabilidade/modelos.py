@@ -5,16 +5,25 @@ produtos -> modelos (são modelos de notebook; "produto" na Qualidade é o noteb
 produto_componentes -> modelo_componentes, historico_passagem -> passagens,
 solicitacoes_materiais -> solicitacoes, baixas_materiais -> baixas.
 """
-from datetime import datetime
+from datetime import date, datetime
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, text
+from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, String, Text, func, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.core import tempo
 from app.core.db import Base
-from app.modulos.rastreabilidade.constantes import StatusSolicitacao
+from app.modulos.rastreabilidade.constantes import (
+    MotivoSolicitacao,
+    OrigemFiscal,
+    StatusOP,
+    StatusSolicitacao,
+)
 from app.modulos.usuarios.modelos import Usuario
 
 _STATUS_SOLICITACAO = ", ".join(f"'{s.value}'" for s in StatusSolicitacao)
+_STATUS_OP = ", ".join(f"'{s.value}'" for s in StatusOP)
+_ORIGEM_FISCAL = ", ".join(f"'{s.value}'" for s in OrigemFiscal)
+_MOTIVO_SOLICITACAO = ", ".join(f"'{s.value}'" for s in MotivoSolicitacao)
 
 
 class Etapa(Base):
@@ -31,6 +40,7 @@ class Componente(Base):
     __table_args__ = (
         CheckConstraint("sku = upper(sku)", name="sku_maiusculo"),
         CheckConstraint("estoque >= 0", name="estoque_nao_negativo"),
+        CheckConstraint(f"origem_fiscal IN ({_ORIGEM_FISCAL})", name="origem_fiscal_valida"),
         {"schema": "ras"},
     )
 
@@ -39,6 +49,10 @@ class Componente(Base):
     nome: Mapped[str] = mapped_column(String(100))
     estoque: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     ativo: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
+    origem_fiscal: Mapped[str] = mapped_column(
+        String(20), default=OrigemFiscal.NACIONAL.value, server_default=OrigemFiscal.NACIONAL.value
+    )
+    subconjunto_ppb: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
 
 
 class Modelo(Base):
@@ -76,13 +90,63 @@ class ModeloComponente(Base):
     componente: Mapped[Componente] = relationship(lazy="joined")
 
 
+class OrdemProducao(Base):
+    """Ordem de Produção (OP / Work Order) planejada pelo PCPM para um lote seriado."""
+
+    __tablename__ = "ordens_producao"
+    __table_args__ = (
+        CheckConstraint("codigo_op = upper(codigo_op)", name="codigo_maiusculo"),
+        CheckConstraint("quantidade_meta > 0", name="quantidade_positiva"),
+        CheckConstraint(f"status_op IN ({_STATUS_OP})", name="status_valido"),
+        Index("ix_ordens_producao_modelo", "modelo_id"),
+        Index("ix_ordens_producao_status", "status_op"),
+        Index("ix_ordens_producao_criado_em", "criado_em"),
+        {"schema": "ras"},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    codigo_op: Mapped[str] = mapped_column(String(50), unique=True)
+    modelo_id: Mapped[int] = mapped_column(ForeignKey("ras.modelos.id"))
+    quantidade_meta: Mapped[int] = mapped_column(Integer)
+    status_op: Mapped[str] = mapped_column(
+        String(30), default=StatusOP.AGUARDANDO_KITTING.value, server_default=StatusOP.AGUARDANDO_KITTING.value
+    )
+    ctb_aprovado: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    confirmado_alimentador_por_id: Mapped[int | None] = mapped_column(ForeignKey("usr.usuarios.id"), nullable=True)
+    data_abastecimento: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    fai_aprovado_por_id: Mapped[int | None] = mapped_column(ForeignKey("usr.usuarios.id"), nullable=True)
+    data_fai: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    data_planejada: Mapped[date | None] = mapped_column(Date, nullable=True)
+    turno_id: Mapped[int | None] = mapped_column(ForeignKey("dsh.turnos.id"), nullable=True)
+    criado_por_id: Mapped[int | None] = mapped_column(ForeignKey("usr.usuarios.id"), nullable=True)
+    criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=tempo.agora, server_default=func.now())
+    atualizado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=tempo.agora, server_default=func.now())
+
+    @property
+    def criada_em(self) -> datetime:
+        return self.criado_em
+
+    @property
+    def atualizada_em(self) -> datetime:
+        return self.atualizado_em
+
+    modelo: Mapped[Modelo] = relationship(lazy="joined")
+    confirmado_alimentador: Mapped[Usuario | None] = relationship(foreign_keys=[confirmado_alimentador_por_id], lazy="joined")
+    fai_aprovado_por: Mapped[Usuario | None] = relationship(foreign_keys=[fai_aprovado_por_id], lazy="joined")
+    criado_por: Mapped[Usuario | None] = relationship(foreign_keys=[criado_por_id], lazy="joined")
+    unidades: Mapped[list["Producao"]] = relationship(back_populates="ordem_producao", lazy="selectin", order_by="Producao.id")
+    solicitacoes: Mapped[list["Solicitacao"]] = relationship(back_populates="ordem_producao", lazy="selectin", order_by="Solicitacao.id")
+
+
 class Producao(Base):
     """Um notebook em produção, identificado pelo número de série."""
 
     __tablename__ = "producoes"
     __table_args__ = (
+        CheckConstraint("qtd_retrabalhos >= 0", name="qtd_retrabalhos_nao_negativa"),
         Index("ix_producoes_etapa", "etapa_id"),
         Index("ix_producoes_modelo", "modelo_id"),
+        Index("ix_producoes_ordem_producao", "ordem_producao_id"),
         {"schema": "ras"},
     )
 
@@ -93,6 +157,11 @@ class Producao(Base):
     etapa_id: Mapped[int] = mapped_column(ForeignKey("ras.etapas.id"))
     responsavel_id: Mapped[int] = mapped_column(ForeignKey("usr.usuarios.id"))
     criado_por_id: Mapped[int] = mapped_column(ForeignKey("usr.usuarios.id"))
+    ordem_producao_id: Mapped[int | None] = mapped_column(ForeignKey("ras.ordens_producao.id"), nullable=True)
+    qtd_retrabalhos: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    aprovado_primeira_vez: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
+    golden_sample: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    estacao_atual_id: Mapped[int | None] = mapped_column(ForeignKey("qld.estacoes.id"), nullable=True)
     iniciada_em: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     atualizada_em: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
@@ -100,6 +169,7 @@ class Producao(Base):
     etapa: Mapped[Etapa] = relationship(lazy="joined")
     responsavel: Mapped[Usuario] = relationship(foreign_keys=[responsavel_id], lazy="joined")
     criado_por: Mapped[Usuario] = relationship(foreign_keys=[criado_por_id], lazy="joined")
+    ordem_producao: Mapped[OrdemProducao | None] = relationship(back_populates="unidades", lazy="joined")
 
 
 class Passagem(Base):
@@ -161,24 +231,38 @@ class Solicitacao(Base):
     __table_args__ = (
         CheckConstraint("quantidade > 0", name="quantidade_positiva"),
         CheckConstraint(f"status IN ({_STATUS_SOLICITACAO})", name="status_valido"),
+        CheckConstraint(f"motivo_solicitacao IN ({_MOTIVO_SOLICITACAO})", name="motivo_solicitacao_valido"),
         Index("ix_solicitacoes_producao", "producao_id"),
+        Index("ix_solicitacoes_ordem_producao", "ordem_producao_id"),
         Index("ix_solicitacoes_status", "status"),
         {"schema": "ras"},
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    producao_id: Mapped[int] = mapped_column(ForeignKey("ras.producoes.id", ondelete="CASCADE"))
+    producao_id: Mapped[int | None] = mapped_column(ForeignKey("ras.producoes.id", ondelete="CASCADE"), nullable=True)
+    ordem_producao_id: Mapped[int | None] = mapped_column(ForeignKey("ras.ordens_producao.id", ondelete="CASCADE"), nullable=True)
     componente_id: Mapped[int] = mapped_column(ForeignKey("ras.componentes.id"))
     quantidade: Mapped[int] = mapped_column(Integer)
     status: Mapped[str] = mapped_column(
         String(20), default=StatusSolicitacao.PENDENTE.value, server_default=StatusSolicitacao.PENDENTE.value
     )
+    motivo_solicitacao: Mapped[str] = mapped_column(
+        String(30), default=MotivoSolicitacao.UNITARIA.value, server_default=MotivoSolicitacao.UNITARIA.value
+    )
+    lote_insumo: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    origem_fiscal: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    confirmado_alimentador_por_id: Mapped[int | None] = mapped_column(ForeignKey("usr.usuarios.id"), nullable=True)
+    confirmado_alimentador_em: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    motivo_recusa: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    ocorrencia_id: Mapped[int | None] = mapped_column(ForeignKey("qld.ocorrencias.id", ondelete="SET NULL"), nullable=True)
     criado_por_id: Mapped[int] = mapped_column(ForeignKey("usr.usuarios.id"))
     criada_em: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
-    producao: Mapped[Producao] = relationship(lazy="joined")
+    producao: Mapped[Producao | None] = relationship(lazy="joined")
+    ordem_producao: Mapped[OrdemProducao | None] = relationship(back_populates="solicitacoes", lazy="joined")
     componente: Mapped[Componente] = relationship(lazy="joined")
-    criado_por: Mapped[Usuario] = relationship(lazy="joined")
+    confirmado_alimentador: Mapped[Usuario | None] = relationship(foreign_keys=[confirmado_alimentador_por_id], lazy="joined")
+    criado_por: Mapped[Usuario] = relationship(foreign_keys=[criado_por_id], lazy="joined")
     baixas: Mapped[list["Baixa"]] = relationship(back_populates="solicitacao", lazy="selectin", order_by="Baixa.id")
 
     @property
@@ -200,6 +284,8 @@ class Baixa(Base):
     solicitacao_id: Mapped[int] = mapped_column(ForeignKey("ras.solicitacoes.id", ondelete="CASCADE"))
     usuario_id: Mapped[int] = mapped_column(ForeignKey("usr.usuarios.id"))
     quantidade: Mapped[int] = mapped_column(Integer)
+    lote_insumo: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    origem_fiscal: Mapped[str | None] = mapped_column(String(20), nullable=True)
     registrada_em: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
     solicitacao: Mapped[Solicitacao] = relationship(back_populates="baixas")

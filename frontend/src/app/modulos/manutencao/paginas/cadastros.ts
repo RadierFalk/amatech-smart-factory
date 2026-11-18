@@ -60,24 +60,35 @@ import { MntService } from '../mnt.service';
         </section>
       } @else {
         <form class="cartao grade-form" [formGroup]="formPeca" (ngSubmit)="criarPeca()" novalidate>
-          <h2 class="titulo-secao largura-total">Nova peça</h2>
+          <h2 class="titulo-secao largura-total">Nova peça MRO</h2>
           <label class="campo"><span>Código (part number)</span><input formControlName="codigo_peca" placeholder="Ex.: PN-ROL-608" /></label>
           <label class="campo"><span>Nome</span><input formControlName="nome" /></label>
           <label class="campo"><span>Unidade</span><input formControlName="unidade_medida" /></label>
+          <label class="campo"><span>Estoque inicial</span><input type="number" min="0" formControlName="estoque_atual" /></label>
+          <label class="campo"><span>Estoque mínimo</span><input type="number" min="0" formControlName="estoque_minimo" /></label>
           <div class="largura-total"><button type="submit" class="btn primario" [disabled]="ocupado()">Cadastrar peça</button></div>
         </form>
 
         <section class="cartao tabela-rolagem">
           <table class="tabela">
-            <thead><tr><th scope="col">Código</th><th scope="col">Nome</th><th scope="col">Unidade</th><th scope="col">Cadastro</th>
+            <thead><tr><th scope="col">Código</th><th scope="col">Nome</th><th scope="col">Unidade</th>
+              <th scope="col">Estoque MRO</th><th scope="col">Mínimo</th><th scope="col">Cadastro</th>
               <th scope="col"><span class="so-leitor">Ações</span></th></tr></thead>
             <tbody>
               @for (p of pecas(); track p.id) {
                 <tr [class.inativo]="!p.ativo">
                   <td class="codigo">{{ p.codigo_peca }}</td><td>{{ p.nome }}</td><td>{{ p.unidade_medida }}</td>
+                  <td>
+                    {{ p.estoque_atual ?? 0 }}
+                    @if (p.estoque_baixo) { <am-etiqueta texto="Crítico" tom="critico" /> }
+                  </td>
+                  <td>{{ p.estoque_minimo ?? 0 }}</td>
                   <td><am-etiqueta [texto]="p.ativo ? 'Ativa' : 'Inativa'" [tom]="p.ativo ? 'ok' : 'neutro'" /></td>
-                  <td><button type="button" class="btn pequeno" [class.perigo]="p.ativo" [disabled]="ocupado()" (click)="alternarPeca(p)">
-                    {{ p.ativo ? 'Inativar' : 'Reativar' }}</button></td>
+                  <td class="acoes-linha">
+                    <button type="button" class="btn pequeno" [disabled]="ocupado()" (click)="reporPeca(p, 5)">+5 MRO</button>
+                    <button type="button" class="btn pequeno" [class.perigo]="p.ativo" [disabled]="ocupado()" (click)="alternarPeca(p)">
+                      {{ p.ativo ? 'Inativar' : 'Reativar' }}</button>
+                  </td>
                 </tr>
               }
             </tbody>
@@ -95,6 +106,7 @@ import { MntService } from '../mnt.service';
     }
     .grade-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--space-4); }
     .largura-total { grid-column: 1 / -1; }
+    .acoes-linha { display: flex; gap: var(--space-2); flex-wrap: wrap; }
     tr.inativo td { color: var(--tinta-2); }
   `,
 })
@@ -122,6 +134,8 @@ export class Cadastros implements OnInit {
     codigo_peca: ['', [Validators.required, Validators.maxLength(50)]],
     nome: ['', [Validators.required, Validators.maxLength(100)]],
     unidade_medida: ['UN', [Validators.required, Validators.maxLength(10)]],
+    estoque_atual: [0, Validators.min(0)],
+    estoque_minimo: [0, Validators.min(0)],
   });
 
   ngOnInit(): void {
@@ -153,6 +167,12 @@ export class Cadastros implements OnInit {
 
   protected alternarPeca(p: Peca): Promise<void> {
     return this.executar(this.mnt.alterarPeca(p.id, { ativo: !p.ativo }), (r) => `Peça ${r.codigo_peca} ${r.ativo ? 'reativada' : 'inativada'}.`);
+  }
+
+  protected reporPeca(p: Peca, quantidade: number): Promise<void> {
+    return this.executar(this.mnt.reporPeca(p.id, quantidade), (r) =>
+      `Estoque MRO de ${r.codigo_peca} atualizado para ${r.estoque_atual ?? 0} ${r.unidade_medida}.`,
+    );
   }
 
   private invalido(form: { markAllAsTouched(): void }, mensagem: string): Promise<void> {

@@ -30,6 +30,16 @@ export const ROTAS_RASTREABILIDADE: Routes = [
         loadComponent: () => import('./paginas/painel').then((m) => m.PainelRas),
       },
       {
+        path: 'ordens',
+        title: 'Ordens de Produção · RAS',
+        loadComponent: () => import('./paginas/ordens').then((m) => m.OrdensProducao),
+      },
+      {
+        path: 'kitting',
+        title: 'Kitting & Abastecimento · RAS',
+        loadComponent: () => import('./paginas/kitting').then((m) => m.KittingAbastecimento),
+      },
+      {
         path: 'producoes',
         title: 'Produções · RAS',
         loadComponent: () => import('./paginas/producoes').then((m) => m.Producoes),

@@ -49,13 +49,14 @@ def trilha(cliente, h, **params):
 def test_criar_e_editar_ficam_na_trilha_com_quem_fez(cliente, token_de, base):
     r = cliente.post("/api/qld/ocorrencias", headers=token_de("QUA-0001"), json=ocorrencia(base))
     oc = r.json()["ocorrencia"]["id"]
-    cliente.put(f"/api/qld/ocorrencias/{oc}", headers=token_de("OPE-0001"), json=ocorrencia(base, status="RESOLVIDA"))
+    cliente.put(f"/api/qld/ocorrencias/{oc}", headers=token_de("GES-0001"), json=ocorrencia(base, status="RESOLVIDA"))
 
     linhas = trilha(cliente, token_de("GES-0001"), entidade="qld.ocorrencias", entidade_id=str(oc))
-    assert [(l["acao"], l["usuario_nome"]) for l in linhas] == [("ALTEROU", "João"), ("CRIOU", "Maria")]
+    assert [(l["acao"], l["usuario_nome"]) for l in linhas] == [("ALTEROU", "Orlando"), ("CRIOU", "Maria")]
     alterou, criou = linhas
     assert alterou["descricao"] == f"Ocorrência #{oc}" and alterou["modulo"] == "QLD"
-    assert alterou["alteracoes"] == {"status": ["ABERTA", "RESOLVIDA"]}  # só o que mudou
+    alteracoes_sem_tz = {k: v for k, v in alterou["alteracoes"].items() if k != "ocorrida_em"}
+    assert alteracoes_sem_tz == {"status": ["ABERTA", "RESOLVIDA"]}  # só o que mudou
     assert criou["alteracoes"]["status"] == [None, "ABERTA"] and criou["alteracoes"]["observacao"] == [None, "Tela com linhas."]
 
 

@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.core import tempo
 from app.modulos.manutencao.constantes import (
+    STATUS_ATIVOS,
     TEMPO_PROGRAMADO_POR_MAQUINA_MIN,
     StatusChamado,
     StatusEquipamento,
@@ -83,15 +84,42 @@ def resumo(chamados: list[Chamado], maquinas: list[Equipamento], agora: datetime
         por_status_maquina[m.status_operacional] += 1
 
     concluidos = [c for c in chamados if c.status_chamado == StatusChamado.CONCLUIDO]
-    ativos = [c for c in chamados if c.status_chamado in (StatusChamado.ABERTO, StatusChamado.EM_ANDAMENTO)]
+    ativos = [c for c in chamados if c.status_chamado in STATUS_ATIVOS]
 
     downtime_concluido = sum(downtime_efetivo(c, agora) for c in concluidos)
     downtime_ativo = sum(downtime_efetivo(c, agora) for c in ativos)
     downtime_total = downtime_concluido + downtime_ativo
 
+    espera_peca_minutos = sum(
+        round(float(c.tempo_espera_peca_min or 0))
+        + (tempo.minutos_entre(c.pausado_peca_em, agora) if c.status_chamado == StatusChamado.AGUARDANDO_PECA and c.pausado_peca_em else 0)
+        for c in chamados
+        if c.status_chamado != StatusChamado.CANCELADO
+    )
+    tryout_minutos = sum(
+        tempo.minutos_entre(c.data_hora_conclusao_tecnica, c.data_hora_fim_atendimento or agora)
+        for c in chamados
+        if c.data_hora_conclusao_tecnica and c.status_chamado != StatusChamado.CANCELADO
+    )
+
     # MTTR: média de (fim - início do atendimento) das OS concluídas.
     reparos = [
         float(tempo.minutos_entre(c.data_hora_inicio_atendimento, c.data_hora_fim_atendimento) or c.downtime_minutos or 1)
+        for c in concluidos
+    ]
+    reparos_tecnicos = [
+        max(
+            1.0,
+            float(
+                tempo.minutos_entre(
+                    c.data_hora_inicio_atendimento,
+                    c.data_hora_conclusao_tecnica or c.data_hora_fim_atendimento,
+                )
+                or c.downtime_minutos
+                or 1
+            )
+            - float(c.tempo_espera_peca_min or 0),
+        )
         for c in concluidos
     ]
     # MTTA: média de (início do atendimento - abertura). Usa as concluídas; sem nenhuma, todas as atendidas.
@@ -118,13 +146,18 @@ def resumo(chamados: list[Chamado], maquinas: list[Equipamento], agora: datetime
         "downtime_total_minutos": downtime_total,
         "downtime_concluido_minutos": downtime_concluido,
         "downtime_ativo_minutos": downtime_ativo,
+        "espera_peca_minutos": espera_peca_minutos,
+        "tryout_minutos": tryout_minutos,
         "mttr_minutos": _media(reparos),
+        "mttr_tecnico_minutos": _media(reparos_tecnicos),
         "mtta_minutos": _media(respostas_concluidas or respostas_todas),
         "mtbf_minutos": mtbf,
         "disponibilidade_pct": disponibilidade,
         "total_chamados": len(chamados),
         "chamados_abertos": sum(1 for c in chamados if c.status_chamado == StatusChamado.ABERTO),
         "chamados_em_andamento": sum(1 for c in chamados if c.status_chamado == StatusChamado.EM_ANDAMENTO),
+        "chamados_aguardando_peca": sum(1 for c in chamados if c.status_chamado == StatusChamado.AGUARDANDO_PECA),
+        "chamados_aguardando_liberacao": sum(1 for c in chamados if c.status_chamado == StatusChamado.AGUARDANDO_LIBERACAO),
         "chamados_concluidos": len(concluidos),
         "chamados_cancelados": sum(1 for c in chamados if c.status_chamado == StatusChamado.CANCELADO),
         "preventivas": sum(1 for c in chamados if c.tipo_manutencao == TipoManutencao.PREVENTIVA),
@@ -132,6 +165,7 @@ def resumo(chamados: list[Chamado], maquinas: list[Equipamento], agora: datetime
         "total_maquinas": len(maquinas),
         "maquinas_operacionais": por_status_maquina[StatusEquipamento.OPERACIONAL],
         "maquinas_em_manutencao": por_status_maquina[StatusEquipamento.EM_MANUTENCAO],
+        "maquinas_em_teste_operacional": por_status_maquina[StatusEquipamento.EM_TESTE_OPERACIONAL],
         "maquinas_paradas": por_status_maquina[StatusEquipamento.PARADA],
     }
 

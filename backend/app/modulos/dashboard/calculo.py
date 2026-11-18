@@ -38,15 +38,31 @@ from app.modulos.dashboard.modelos import Limite, Meta, Perda, Turno
 from app.modulos.manutencao.constantes import STATUS_ATIVOS, StatusChamado, StatusEquipamento
 from app.modulos.manutencao.indicadores import SEM_LAUDO, downtime_efetivo, resumo
 from app.modulos.manutencao.modelos import Chamado, Equipamento
-from app.modulos.qualidade.constantes import Classificacao, SituacaoProduto, StatusOcorrencia
+from app.modulos.qualidade.constantes import (
+    Classificacao,
+    DisposicaoOcorrencia,
+    SituacaoProduto,
+    StatusOcorrencia,
+)
 from app.modulos.qualidade.modelos import Ocorrencia
 from app.modulos.rastreabilidade.constantes import (
     ESTOQUE_CRITICO,
+    ETAPA_APROVADO as ETAPA_APROVADO_RAS,
     ETAPA_FINAL,
+    ETAPA_MRB,
+    ETAPA_REPARO,
+    ETAPA_REPROVADO as ETAPA_REPROVADO_RAS,
+    ETAPA_RETESTE,
+    ETAPA_SCRAP,
+    ETAPA_TRIAGEM,
     ORDEM_LATERAL,
     SOLICITACAO_ABERTA,
+    OrigemFiscal,
     StatusSolicitacao,
 )
+
+_ETAPAS_APROVADO = (ETAPA_APROVADO, ETAPA_APROVADO_RAS)
+_ETAPAS_REPROVADO = (ETAPA_REPROVADO, ETAPA_REPROVADO_RAS)
 from app.modulos.rastreabilidade.modelos import Baixa, Componente, Etapa, Modelo, Passagem, Producao, Solicitacao
 
 MAX_DIAS = 366
@@ -118,14 +134,14 @@ def producao(sessao: Session, f: Filtro, turnos: Turnos) -> dict[tuple[date, int
         .join(Etapa, Etapa.id == Passagem.etapa_id)
         .join(Producao, Producao.id == Passagem.producao_id)
         .where(Passagem.registrada_em >= inicio, Passagem.registrada_em < fim,
-               Etapa.nome.in_([ETAPA_APROVADO, ETAPA_REPROVADO]))
+               Etapa.nome.in_([*_ETAPAS_APROVADO, *_ETAPAS_REPROVADO]))
     ).all()
     resultado: dict[tuple[date, int, int], dict[str, int]] = defaultdict(lambda: {"aprovada": 0, "reprovada": 0})
     for quando, etapa, modelo_id in linhas:
         dia, turno = turnos.classificar(quando)
         if turno is None or (f.turno_id and turno.id != f.turno_id) or (f.modelo_id and modelo_id != f.modelo_id):
             continue
-        resultado[(dia, turno.id, modelo_id)]["aprovada" if etapa == ETAPA_APROVADO else "reprovada"] += 1
+        resultado[(dia, turno.id, modelo_id)]["aprovada" if etapa in _ETAPAS_APROVADO else "reprovada"] += 1
     return resultado
 
 
@@ -298,6 +314,203 @@ def painel(sessao: Session, f: Filtro) -> dict[str, Any]:
         "qualidade": _qualidade(ocs, f),
         "manutencao": _manutencao(sessao, f, turnos, lista_chamados, lista_paradas, em_andamento),
         "materiais": materiais(sessao, f),
+        "oee": _oee(aprovada, reprovada, realizada, atendimento, minutos_turno, minutos_produtivos),
+        "qualidade_pim": _qualidade_pim(sessao, f, lista_perdas),
+        "quadro_hora_a_hora": _quadro_hora_a_hora(sessao, f, turnos, lista_metas),
+        "conformidade_ppb": _conformidade_ppb(sessao, f),
+        "detalhamento_paradas": _detalhamento_paradas(lista_chamados, minutos_parada),
+    }
+
+
+def _oee(
+    aprovada: int,
+    reprovada: int,
+    realizada: int,
+    atendimento_meta: float | None,
+    minutos_turno: int,
+    minutos_produtivos: int,
+) -> dict[str, Any]:
+    disponibilidade = _pct(minutos_produtivos, minutos_turno)
+    performance = round(min(100.0, atendimento_meta), 1) if atendimento_meta is not None else None
+    qualidade = _pct(aprovada, realizada)
+    if disponibilidade is not None and performance is not None and qualidade is not None:
+        oee_pct = round((disponibilidade / 100.0) * (performance / 100.0) * (qualidade / 100.0) * 100.0, 1)
+    else:
+        oee_pct = None
+    return {
+        "oee_pct": oee_pct,
+        "disponibilidade_pct": disponibilidade,
+        "performance_pct": performance,
+        "qualidade_pct": qualidade,
+        "unidades_boas": aprovada,
+        "unidades_reprovadas": reprovada,
+    }
+
+
+def _qualidade_pim(sessao: Session, f: Filtro, lista_perdas: list[Perda]) -> dict[str, Any]:
+    inicio, fim = _janela(f)
+    consulta = select(Producao).where(Producao.iniciada_em >= inicio, Producao.iniciada_em < fim)
+    if f.modelo_id:
+        consulta = consulta.where(Producao.modelo_id == f.modelo_id)
+    prods = list(sessao.scalars(consulta).unique())
+
+    unidades_avaliadas = len(prods)
+    fpy_aprovadas = sum(1 for p in prods if p.aprovado_primeira_vez)
+    reprocessadas = sum(1 for p in prods if not p.aprovado_primeira_vez or p.qtd_retrabalhos > 0)
+    em_reparo = sum(
+        1 for p in prods if p.etapa and p.etapa.nome in (ETAPA_TRIAGEM, ETAPA_REPARO, ETAPA_RETESTE)
+    )
+    em_quarentena_mrb = sum(1 for p in prods if p.etapa and p.etapa.nome == ETAPA_MRB)
+    scrap = sum(1 for p in prods if p.etapa and p.etapa.nome == ETAPA_SCRAP)
+    perdas_automaticas = sum(
+        p.quantidade for p in lista_perdas if p.origem in ("automatico_reparo", "automatico_mrb")
+    )
+    perdas_manuais = sum(p.quantidade for p in lista_perdas if p.origem not in ("automatico_reparo", "automatico_mrb"))
+
+    return {
+        "unidades_avaliadas": unidades_avaliadas,
+        "fpy_aprovadas": fpy_aprovadas,
+        "fpy_pct": _pct(fpy_aprovadas, unidades_avaliadas),
+        "reprocessadas": reprocessadas,
+        "retrabalho_pct": _pct(reprocessadas, unidades_avaliadas),
+        "scrap": scrap,
+        "scrap_pct": _pct(scrap, unidades_avaliadas),
+        "em_reparo": em_reparo,
+        "em_quarentena_mrb": em_quarentena_mrb,
+        "perdas_automaticas": perdas_automaticas,
+        "perdas_manuais": perdas_manuais,
+    }
+
+
+def _quadro_hora_a_hora(
+    sessao: Session, f: Filtro, turnos: Turnos, lista_metas: list[Meta]
+) -> list[dict[str, Any]]:
+    inicio, fim = _janela(f)
+    consulta = (
+        select(Passagem.registrada_em, Etapa.nome, Producao.modelo_id)
+        .join(Etapa, Etapa.id == Passagem.etapa_id)
+        .join(Producao, Producao.id == Passagem.producao_id)
+        .where(
+            Etapa.nome.in_([*_ETAPAS_APROVADO, *_ETAPAS_REPROVADO]),
+            Passagem.registrada_em >= inicio,
+            Passagem.registrada_em < fim,
+        )
+    )
+    if f.modelo_id:
+        consulta = consulta.where(Producao.modelo_id == f.modelo_id)
+
+    por_hora: dict[int, dict[str, int]] = defaultdict(lambda: {"aprovada": 0, "reprovada": 0})
+    turno_hora: dict[int, str] = {}
+    for quando, etapa_nome, _ in sessao.execute(consulta):
+        _, turno = turnos.classificar(quando)
+        if f.turno_id and (turno is None or turno.id != f.turno_id):
+            continue
+        hora = tempo.utc(quando).astimezone(tempo.FUSO_FABRICA).hour
+        chave = "aprovada" if etapa_nome in _ETAPAS_APROVADO else "reprovada"
+        por_hora[hora][chave] += 1
+        if turno is not None:
+            turno_hora[hora] = turno.nome
+
+    meta_total = sum(m.quantidade for m in lista_metas)
+    horas_turno: list[tuple[int, str]] = []
+    for t in turnos.lista:
+        if f.turno_id and t.id != f.turno_id:
+            continue
+        h_ini = t.hora_inicio.hour
+        h_fim = t.hora_fim.hour if t.hora_fim > t.hora_inicio else 24
+        for h in range(h_ini, min(24, max(h_ini + 1, h_fim))):
+            horas_turno.append((h, t.nome))
+            turno_hora.setdefault(h, t.nome)
+
+    horas_ordenadas = sorted(set(por_hora) | {h for h, _ in horas_turno})
+    qtd_horas_meta = max(1, len(horas_turno) or len(horas_ordenadas))
+    meta_hora = round(meta_total / qtd_horas_meta) if meta_total else 0
+
+    acumulado = 0
+    quadro = []
+    for h in horas_ordenadas:
+        aprov = por_hora[h]["aprovada"]
+        reprov = por_hora[h]["reprovada"]
+        real = aprov + reprov
+        acumulado += real
+        quadro.append(
+            {
+                "hora": f"{h:02d}:00",
+                "turno": turno_hora.get(h, "Turno Extra"),
+                "meta_hora": meta_hora,
+                "realizada": real,
+                "aprovada": aprov,
+                "reprovada": reprov,
+                "acumulado": acumulado,
+            }
+        )
+    return quadro
+
+
+def _conformidade_ppb(sessao: Session, f: Filtro) -> dict[str, Any]:
+    inicio, fim = _janela(f)
+    consulta_baixas = select(Baixa.origem_fiscal, func.coalesce(func.sum(Baixa.quantidade), 0)).where(
+        Baixa.registrada_em >= inicio, Baixa.registrada_em < fim
+    )
+    if f.modelo_id:
+        consulta_baixas = (
+            consulta_baixas.join(Solicitacao, Solicitacao.id == Baixa.solicitacao_id)
+            .join(Producao, Producao.id == Solicitacao.producao_id)
+            .where(Producao.modelo_id == f.modelo_id)
+        )
+    consulta_baixas = consulta_baixas.group_by(Baixa.origem_fiscal)
+    por_origem = {orig: int(total) for orig, total in sessao.execute(consulta_baixas).all()}
+
+    consulta_prods = select(Producao).where(Producao.iniciada_em >= inicio, Producao.iniciada_em < fim)
+    if f.modelo_id:
+        consulta_prods = consulta_prods.where(Producao.modelo_id == f.modelo_id)
+    prods = list(sessao.scalars(consulta_prods).unique())
+
+    unidades_ns_ativo = len(prods)
+    unidades_com_ns_e_pcb = sum(1 for p in prods if p.id_unica and p.numero_serie and p.ordem_producao_id is not None)
+    unidades_expedidas = sum(1 for p in prods if p.etapa and p.etapa.nome == ETAPA_FINAL)
+    total_baixas = sum(por_origem.values())
+
+    return {
+        "ppb_zfm": por_origem.get(OrigemFiscal.PPB_ZFM.value, 0),
+        "nacional": por_origem.get(OrigemFiscal.NACIONAL.value, 0),
+        "importado": por_origem.get(OrigemFiscal.IMPORTADO.value, 0),
+        "total_baixas": total_baixas,
+        "unidades_ns_ativo": unidades_ns_ativo,
+        "unidades_conformes_ltai": unidades_com_ns_e_pcb,
+        "unidades_expedidas": unidades_expedidas,
+        "rastreabilidade_completa_pct": _pct(unidades_com_ns_e_pcb, unidades_ns_ativo) if unidades_ns_ativo else 100.0,
+    }
+
+
+def _detalhamento_paradas(lista_chamados: list[tuple[Chamado, Turno]], minutos_parada: int) -> dict[str, Any]:
+    agora = tempo.agora()
+    chamados_unicos = list({c.id: c for c, _ in lista_chamados}.values())
+    espera_peca = sum(
+        round(float(c.tempo_espera_peca_min or 0))
+        + (
+            tempo.minutos_entre(c.pausado_peca_em, agora)
+            if c.status_chamado == StatusChamado.AGUARDANDO_PECA and c.pausado_peca_em
+            else 0
+        )
+        for c in chamados_unicos
+        if c.status_chamado != StatusChamado.CANCELADO
+    )
+    tryout = sum(
+        tempo.minutos_entre(c.data_hora_conclusao_tecnica, c.data_hora_fim_atendimento or agora)
+        for c in chamados_unicos
+        if c.data_hora_conclusao_tecnica and c.status_chamado != StatusChamado.CANCELADO
+    )
+    reparo_tecnico = max(0, minutos_parada - espera_peca - tryout)
+    return {
+        "reparo_tecnico_minutos": reparo_tecnico,
+        "espera_peca_minutos": espera_peca,
+        "tryout_minutos": tryout,
+        "preventivas_total": sum(1 for c in chamados_unicos if c.tipo_manutencao == "PREVENTIVA"),
+        "corretivas_total": sum(1 for c in chamados_unicos if c.tipo_manutencao == "CORRETIVA"),
+        "aguardando_liberacao_agora": sum(
+            1 for c in chamados_unicos if c.status_chamado == StatusChamado.AGUARDANDO_LIBERACAO
+        ),
     }
 
 

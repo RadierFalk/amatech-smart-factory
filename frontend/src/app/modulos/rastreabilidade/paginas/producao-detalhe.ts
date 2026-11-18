@@ -54,10 +54,22 @@ import { RasService } from '../ras.service';
                 <textarea formControlName="descricao_falha" rows="2" placeholder="Ex.: teclas não respondem no teste funcional"></textarea></label>
               <label class="campo largura-total"><span>Motivo da reprovação</span>
                 <input formControlName="motivo_reprovacao" placeholder="Ex.: falha no teclado" /></label>
+            } @else {
+              <label class="largura-total lote-check">
+                <input type="checkbox" formControlName="aplicar_lote" />
+                <span>Sincronizar avanço sequencial com as demais unidades conformes do lote na OP (Coletor / IoT)</span>
+              </label>
             }
             <div class="largura-total"><button type="submit" class="btn primario" [disabled]="ocupado()">
               {{ reprovando() ? 'Reprovar e registrar não conformidade' : 'Mudar etapa' }}</button></div>
           </form>
+        } @else if (permissoes()?.solicitar) {
+          <div class="cartao aviso-operador-processo">
+            <h2 class="titulo-secao">Posto Operacional · Solicitação de Material</h2>
+            <p class="legenda">
+              O avanço de etapas na linha é registrado automaticamente pelas máquinas/coletores IoT ou pela Liderança de Produção, e a avaliação de qualidade cabe à Inspeção (QLD). Utilize a seção <strong>Materiais</strong> abaixo para solicitar insumos para o seu processo.
+            </p>
+          </div>
         }
 
         <div class="colunas">
@@ -94,7 +106,7 @@ import { RasService } from '../ras.service';
           </section>
         </div>
 
-        <section class="cartao">
+        <section class="cartao secao-materiais">
           <div class="titulo-acao">
             <h2 class="titulo-secao">Materiais</h2>
             @if (permissoes()?.solicitar) {
@@ -150,6 +162,8 @@ import { RasService } from '../ras.service';
     .titulo-acao { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--space-2); }
     .num { text-align: right; font-variant-numeric: tabular-nums; }
     .mesmo-modelo { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: var(--space-3); }
+    .lote-check { display: flex; align-items: center; gap: var(--space-2); font-size: 13px; cursor: pointer;
+      input { width: auto; min-height: 0; } }
   `,
 })
 export class ProducaoDetalheTela implements OnInit {
@@ -178,6 +192,7 @@ export class ProducaoDetalheTela implements OnInit {
     responsavel_id: 0,
     descricao_falha: '',
     motivo_reprovacao: '',
+    aplicar_lote: false,
   });
   protected readonly formNc = this.fb.group({
     descricao_falha: ['', Validators.required],
@@ -200,22 +215,68 @@ export class ProducaoDetalheTela implements OnInit {
 
   private mostrar(p: ProducaoDetalhe): void {
     this.p.set(p);
-    this.formEtapa.reset({ etapa_id: p.proxima_etapa_id ?? 0, responsavel_id: 0, descricao_falha: '', motivo_reprovacao: '' });
+    this.formEtapa.reset({
+      etapa_id: p.proxima_etapa_id ?? 0,
+      responsavel_id: 0,
+      descricao_falha: '',
+      motivo_reprovacao: '',
+      aplicar_lote: false,
+    });
   }
 
-  protected mudarEtapa(): Promise<void> {
+  protected async mudarEtapa(): Promise<void> {
     const f = this.formEtapa.getRawValue();
     if (!f.etapa_id) {
       this.erro.set('Escolha a nova etapa.');
-      return Promise.resolve();
+      return;
     }
     if (this.reprovando() && !(f.descricao_falha.trim() && f.motivo_reprovacao.trim())) {
       this.erro.set('Para reprovar, informe a falha encontrada e o motivo da reprovação.');
-      return Promise.resolve();
+      return;
     }
-    const nome = this.etapas().find((e) => e.id === f.etapa_id)?.nome;
+    const alvo = this.etapas().find((e) => e.id === f.etapa_id);
+    const atual = this.p()!;
+
+    if (f.aplicar_lote && !this.reprovando() && alvo && alvo.ordem < 900) {
+      this.ocupado.set(true);
+      this.erro.set(null);
+      this.aviso.set(null);
+      try {
+        const etapasPrincipais = [...this.etapas()]
+          .filter((e) => e.ordem < 900)
+          .sort((a, b) => a.ordem - b.ordem);
+        const candidatas = [atual, ...atual.mesmo_modelo].filter(
+          (u) =>
+            u.etapa_ordem < 900 &&
+            u.etapa_ordem < alvo.ordem &&
+            (!atual.ordem_producao_id || u.ordem_producao_id === atual.ordem_producao_id),
+        );
+        let movimentadas = 0;
+        for (const unidade of candidatas) {
+          const passos = etapasPrincipais.filter((e) => e.ordem > unidade.etapa_ordem && e.ordem <= alvo.ordem);
+          for (const etapa of passos) {
+            await firstValueFrom(
+              this.ras.mudarEtapa(unidade.id, {
+                etapa_id: etapa.id,
+                responsavel_id: f.responsavel_id || null,
+              }),
+            );
+          }
+          if (passos.length) movimentadas += 1;
+        }
+        this.mostrar(await firstValueFrom(this.ras.producao(atual.id)));
+        this.aviso.set(`Lote sincronizado até ${alvo.nome} (${movimentadas} unidade(s) avançada(s)).`);
+      } catch (e) {
+        this.erro.set(mensagemDeErro(e));
+      } finally {
+        this.ocupado.set(false);
+      }
+      return;
+    }
+
+    const nome = alvo?.nome;
     return this.executar(
-      this.ras.mudarEtapa(this.p()!.id, {
+      this.ras.mudarEtapa(atual.id, {
         etapa_id: f.etapa_id,
         responsavel_id: f.responsavel_id || null,
         ...(this.reprovando() ? { descricao_falha: f.descricao_falha, motivo_reprovacao: f.motivo_reprovacao } : {}),

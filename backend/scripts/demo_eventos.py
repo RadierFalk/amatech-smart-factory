@@ -30,9 +30,17 @@ CHAMADOS = [
 PARADA_AGORA = ("TEST-02", "Sondas do ICT sem contato")
 
 # Máquina de cada estação (a ocorrência aponta o equipamento onde o defeito apareceu).
-MAQUINA_DA_ESTACAO = {"SMT": "SMT-01", "Inserção Manual": "INS-01", "Montagem Final": "MONT-01",
-                      "Instalação de Software": "TEST-01", "Teste Funcional": "TEST-03",
-                      "Inspeção de Qualidade": "QC-01", "Embalagem": "EMB-01"}
+MAQUINA_DA_ESTACAO = {
+    "SMT": "SMT-01",
+    "Inserção Manual": "INS-01",
+    "Teste Elétrico (ICT)": "TEST-01",
+    "Montagem Final": "MONT-01",
+    "Instalação de Software": "MONT-01",
+    "Teste Funcional": "TEST-02",
+    "Burn-in": "TEST-03",
+    "Inspeção de Qualidade": "QC-01",
+    "Embalagem": "EMB-01",
+}
 
 # dias atrás, hora, estação, defeito, gravidade, situação do notebook, status
 OCORRENCIAS = [
