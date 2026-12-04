@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core import tempo
 from app.core.erros import ErroNegocio, NaoEncontrado
+from app.modulos.dashboard.modelos import Turno
 from app.modulos.rastreabilidade.cadastros import listar_etapas
 from app.modulos.rastreabilidade.constantes import (
     ORDEM_LATERAL,
@@ -115,6 +116,12 @@ def criar_op(
     """Valida CTB, gera a OP em AGUARDANDO_KITTING e cria as unidades seriadas consecutivas."""
     if quantidade_meta <= 0:
         raise ErroNegocio("Quantidade meta deve ser maior que zero.", status=422)
+    if turno_id is not None:
+        if sessao.get(Turno, turno_id) is None:
+            raise ErroNegocio("Turno não encontrado.", status=422)
+        if data_planejada is None:
+            raise ErroNegocio("Informe a data planejada junto com o turno: a meta da OP vale para esse dia e turno.",
+                              status=422)
 
     ctb = verificar_ctb(sessao, modelo_id, quantidade_meta)
     if not ctb["aprovado"]:

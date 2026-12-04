@@ -12,6 +12,7 @@ from app.core.config import obter_configuracao
 from app.core.deps import SessaoDep, UsuarioAtual, exigir_modulo, exigir_perfis
 from app.core.rbac import Modulo, Perfil, tem_acesso
 from app.modulos.auditoria.registro import definir_usuario
+from app.modulos.dashboard.modelos import Turno
 from app.modulos.rastreabilidade import cadastros, materiais, ordens, producao, relatorios
 from app.modulos.rastreabilidade.constantes import ESTOQUE_CRITICO, StatusSolicitacao
 from app.modulos.rastreabilidade.esquemas import (
@@ -101,6 +102,9 @@ def opcoes(sessao: SessaoDep, usuario: UsuarioAtual):
     pessoas = sessao.scalars(select(Usuario).where(Usuario.ativo.is_(True)).order_by(Usuario.nome))
     return OpcoesSaida(
         etapas=[EtapaSaida.de(e) for e in cadastros.listar_etapas(sessao)],
+        turnos=[{"id": t.id, "nome": t.nome, "hora_inicio": t.hora_inicio.strftime("%H:%M"),
+                 "hora_fim": t.hora_fim.strftime("%H:%M")}
+                for t in sessao.scalars(select(Turno).order_by(Turno.hora_inicio))],
         responsaveis=[{"id": u.id, "nome": u.nome, "matricula": u.matricula} for u in pessoas
                       if tem_acesso(u.perfil, Modulo.RASTREABILIDADE)],
         status_solicitacao=list(StatusSolicitacao),

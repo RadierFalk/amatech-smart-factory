@@ -146,7 +146,14 @@ export class OrdensProducao implements OnInit {
     quantidade_meta: [10, [Validators.required, Validators.min(1)]],
     codigo_op: '',
     data_planejada: '',
+    turno_id: 0,
   });
+
+  protected readonly turnos = computed(() => this.ras.opcoes()?.turnos ?? []);
+
+  protected nomeTurno(id: number | null): string | null {
+    return id ? (this.turnos().find((t) => t.id === id)?.nome ?? null) : null;
+  }
 
   async ngOnInit(): Promise<void> {
     await this.carregar();
@@ -231,12 +238,13 @@ export class OrdensProducao implements OnInit {
           quantidade_meta: f.quantidade_meta,
           codigo_op: f.codigo_op.trim() || undefined,
           data_planejada: f.data_planejada || undefined,
+          turno_id: f.turno_id || undefined,
         })
       );
       this.aviso.set(
         `Ordem de Produção ${op.codigo_op} criada com sucesso! Foram geradas ${op.unidades.length} unidades seriadas consecutivas (${op.unidades[0]?.numero_serie} a ${op.unidades[op.unidades.length - 1]?.numero_serie}).`
       );
-      this.formOP.reset({ modelo_id: 0, quantidade_meta: 10, codigo_op: '', data_planejada: '' });
+      this.formOP.reset({ modelo_id: 0, quantidade_meta: 10, codigo_op: '', data_planejada: '', turno_id: 0 });
       this.ctb.set(null);
       await this.carregar();
     } catch (e) {

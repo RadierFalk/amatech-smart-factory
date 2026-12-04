@@ -154,6 +154,18 @@
             <input type="date" formControlName="data_planejada" />
           </label>
 
+          <label class="campo">
+            <span>Turno planejado</span>
+            <select formControlName="turno_id">
+              <option [ngValue]="0">Sem turno</option>
+              @for (t of turnos(); track t.id) {
+                <option [ngValue]="t.id">{{ t.nome }} ({{ t.hora_inicio }}–{{ t.hora_fim }})</option>
+              }
+            </select>
+          </label>
+          <p class="legenda largura-total">Com data e turno, a quantidade da OP vira a meta desse dia e turno no Dashboard
+            (no lugar da meta lançada à mão).</p>
+
           <div class="botoes largura-total">
             <button type="submit" class="btn primario" [disabled]="ocupado() || formOP.invalid">
               Abrir e Liberar OP (Gerar Seriais)
@@ -241,7 +253,7 @@
                 <td class="nowrap">
                   {{ op.criada_em | date: 'dd/MM/yy HH:mm' : fuso }}
                   @if (op.data_planejada) {
-                    <br /><span class="legenda">Prevista: {{ op.data_planejada | date: 'dd/MM/yyyy' : fuso }}</span>
+                    <br /><span class="legenda">Prevista: {{ op.data_planejada | date: 'dd/MM/yyyy' : 'UTC' }}{{ nomeTurno(op.turno_id) ? ' · ' + nomeTurno(op.turno_id) : '' }}</span>
                   }
                 </td>
                 <td class="nowrap">
