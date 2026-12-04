@@ -539,12 +539,11 @@ def _quadro_hora_a_hora(
         if e.tipo not in ("aprovada", "reprovada"):
             continue
         _, turno = turnos.classificar(e.instante)
-        if f.turno_id and (turno is None or turno.id != f.turno_id):
+        if turno is None or (f.turno_id and turno.id != f.turno_id):
             continue
         hora = tempo.utc(e.instante).astimezone(tempo.FUSO_FABRICA).hour
         por_hora[hora][e.tipo] += 1
-        if turno is not None:
-            turno_hora[hora] = turno.nome
+        turno_hora[hora] = turno.nome
 
     meta_total = sum(m.quantidade for m in lista_metas)
     horas_turno: list[tuple[int, str]] = []
@@ -571,7 +570,7 @@ def _quadro_hora_a_hora(
         quadro.append(
             {
                 "hora": f"{h:02d}:00",
-                "turno": turno_hora.get(h, "Turno Extra"),
+                "turno": turno_hora[h],
                 "meta_hora": meta_hora,
                 "realizada": real,
                 "aprovada": aprov,

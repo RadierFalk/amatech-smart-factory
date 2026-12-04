@@ -598,3 +598,122 @@ def test_preventivas_mro_tpm_e_reposicao(cliente, token_de, dsh, sessao):
     assert painel(cliente, token_de("GES-0001"), turno_id=dsh["turno"][1])["manutencao_planejada"]["tpm_checklists"] == 1
     assert p["reposicao"] == {"itens_abertos": 1, "pedidos_abertos": 1, "unidades_pendentes": 40}
     assert p["materiais"]["pendentes"] == 0  # reposição não é falta de material na linha
+
+
+def test_quadro_hora_a_hora_ignora_fora_dos_dois_turnos(cliente, token_de, dsh, sessao):
+    passagens(sessao, dsh, manaus(DIA, 5, 30), aprovadas=3)   # fora dos turnos
+    passagens(sessao, dsh, manaus(DIA, 8, 0), aprovadas=1)    # 1º turno
+    passagens(sessao, dsh, manaus(DIA, 15, 0), reprovadas=1)  # 2º turno
+    passagens(sessao, dsh, manaus(DIA, 22, 30), aprovadas=4)  # fora dos turnos
+
+    quadro = painel(cliente, token_de("OPE-0001"))["quadro_hora_a_hora"]
+    assert [h["hora"] for h in quadro] == [f"{h:02d}:00" for h in range(6, 22)]
+    assert {h["turno"] for h in quadro} == {"1º turno", "2º turno"}
+    assert sum(h["realizada"] for h in quadro) == 2
+
+
+def test_demo_ensure_turno_atual_mantem_apenas_dois_turnos(sessao, monkeypatch):
+    from datetime import time
+    from app.modulos.demo import servico as demo_servico
+
+    monkeypatch.setattr(tempo, "agora", lambda: manaus(DIA, 3, 0))
+    t_madrugada = demo_servico._ensure_turno_atual(sessao)
+    assert t_madrugada.nome == "1º turno"
+
+    monkeypatch.setattr(tempo, "agora", lambda: manaus(DIA, 23, 0))
+    t_noturno = demo_servico._ensure_turno_atual(sessao)
+    assert t_noturno.nome == "2º turno"
+
+    turnos = list(sessao.scalars(select(Turno).order_by(Turno.hora_inicio)))
+    assert [(t.nome, t.hora_inicio, t.hora_fim) for t in turnos] == [
+        ("1º turno", time(6, 0), time(14, 0)),
+        ("2º turno", time(14, 0), time(22, 0)),
+    ]
+
+
+def test_reparo_resolver_turno_cria_apenas_dois_turnos_padrao(sessao):
+    from datetime import time
+    from app.modulos.qualidade.reparo import _resolver_turno_e_tipo_perda
+
+    turno_id, _ = _resolver_turno_e_tipo_perda(sessao, manaus(DIA, 23, 0), "Componente Defeituoso (Reparo)")
+    turnos = list(sessao.scalars(select(Turno).order_by(Turno.hora_inicio)))
+    assert [(t.nome, t.hora_inicio, t.hora_fim) for t in turnos] == [
+        ("1º turno", time(6, 0), time(14, 0)),
+        ("2º turno", time(14, 0), time(22, 0)),
+    ]
+    assert turno_id == turnos[1].id
+
+
+def _carregar_migracao_0014():
+    import importlib.util
+    from pathlib import Path
+
+    caminho = Path(__file__).resolve().parents[1] / "alembic" / "versions" / "0014_dsh_padronizar_dois_turnos.py"
+    spec = importlib.util.spec_from_file_location("mig_0014", caminho)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_migracao_0014_nao_insere_em_banco_vazio(sessao):
+    mig = _carregar_migracao_0014()
+    mig.padronizar_dois_turnos(sessao.connection())
+    assert sessao.scalars(select(Turno)).all() == []
+
+
+def test_migracao_0014_remove_turnos_extras_e_reaponta_registros(sessao, dsh):
+    from datetime import time
+    from app.modulos.dashboard.modelos import Perda
+
+    mig = _carregar_migracao_0014()
+    t1 = sessao.get(Turno, dsh["turno"][0])
+    t2 = sessao.get(Turno, dsh["turno"][1])
+    t1.hora_inicio = time(5, 0)  # fora do padrão para validar restauração 06:00–14:00
+
+    madrugada = Turno(nome="Turno Madrugada", hora_inicio=time(0, 0), hora_fim=time(6, 0))
+    noturno = Turno(nome="Turno Noturno", hora_inicio=time(22, 0), hora_fim=time(23, 59, 59))
+    sessao.add_all([madrugada, noturno])
+    sessao.flush()
+
+    tipo_perda = sessao.scalar(select(TipoPerda))
+    sessao.add_all([
+        Meta(data=DIA, turno_id=t1.id, modelo_id=dsh["modelo"][0], quantidade=100,
+             registrado_por_id=dsh["u"]["ges"].id, registrado_em=AGORA),
+        Meta(data=DIA, turno_id=madrugada.id, modelo_id=dsh["modelo"][0], quantidade=999,
+             registrado_por_id=dsh["u"]["ges"].id, registrado_em=AGORA),  # conflita com t1
+        Meta(data=DIA, turno_id=madrugada.id, modelo_id=dsh["modelo"][1], quantidade=50,
+             registrado_por_id=dsh["u"]["ges"].id, registrado_em=AGORA),
+        Meta(data=DIA, turno_id=noturno.id, modelo_id=dsh["modelo"][0], quantidade=80,
+             registrado_por_id=dsh["u"]["ges"].id, registrado_em=AGORA),
+        Perda(data=DIA, turno_id=madrugada.id, estacao_id=dsh["estacao"][0], modelo_id=dsh["modelo"][0],
+              tipo_perda_id=tipo_perda.id, quantidade=2, registrado_por_id=dsh["u"]["ges"].id, registrado_em=AGORA),
+        Perda(data=DIA, turno_id=noturno.id, estacao_id=dsh["estacao"][0], modelo_id=dsh["modelo"][0],
+              tipo_perda_id=tipo_perda.id, quantidade=3, registrado_por_id=dsh["u"]["ges"].id, registrado_em=AGORA),
+        OrdemProducao(codigo_op="OP-MIG-M", modelo_id=dsh["modelo"][0], quantidade_meta=10, status_op="EM_PRODUCAO",
+                      data_planejada=DIA, turno_id=madrugada.id, criado_em=AGORA, atualizado_em=AGORA),
+        OrdemProducao(codigo_op="OP-MIG-N", modelo_id=dsh["modelo"][0], quantidade_meta=20, status_op="EM_PRODUCAO",
+                      data_planejada=DIA, turno_id=noturno.id, criado_em=AGORA, atualizado_em=AGORA),
+    ])
+    sessao.commit()
+
+    mig.padronizar_dois_turnos(sessao.connection())
+    sessao.commit()
+    sessao.expire_all()
+
+    turnos = list(sessao.scalars(select(Turno).order_by(Turno.hora_inicio)))
+    assert [(t.nome, t.hora_inicio, t.hora_fim) for t in turnos] == [
+        ("1º turno", time(6, 0), time(14, 0)),
+        ("2º turno", time(14, 0), time(22, 0)),
+    ]
+
+    metas_dia = list(sessao.scalars(select(Meta).where(Meta.data == DIA).order_by(Meta.turno_id, Meta.modelo_id)))
+    assert [(m.turno_id, m.modelo_id, m.quantidade) for m in metas_dia] == [
+        (t1.id, dsh["modelo"][0], 100),
+        (t1.id, dsh["modelo"][1], 50),
+        (t2.id, dsh["modelo"][0], 80),
+    ]
+    assert sessao.scalar(select(OrdemProducao.turno_id).where(OrdemProducao.codigo_op == "OP-MIG-M")) == t1.id
+    assert sessao.scalar(select(OrdemProducao.turno_id).where(OrdemProducao.codigo_op == "OP-MIG-N")) == t2.id
+    perdas_migradas = list(sessao.scalars(select(Perda).order_by(Perda.quantidade)))
+    assert [(p.turno_id, p.quantidade) for p in perdas_migradas] == [(t1.id, 2), (t2.id, 3)]

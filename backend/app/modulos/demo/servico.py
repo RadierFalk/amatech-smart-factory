@@ -290,7 +290,7 @@ def _usuario(sessao: Session, matricula: str) -> Usuario:
 
 def _ensure_turno_atual(sessao: Session) -> Turno:
     for nome, ini, fim in TURNOS_PADRAO:
-        if sessao.scalar(select(Turno).where(Turno.nome == nome)) is None:
+        if sessao.scalar(select(Turno).where(func.lower(Turno.nome) == nome.lower())) is None:
             sessao.add(Turno(nome=nome, hora_inicio=ini, hora_fim=fim))
     sessao.flush()
 
@@ -298,15 +298,7 @@ def _ensure_turno_atual(sessao: Session) -> Turno:
     turnos = list(sessao.scalars(select(Turno).order_by(Turno.hora_inicio)))
     atual = next((t for t in turnos if t.hora_inicio <= local < t.hora_fim), None)
     if atual is None:
-        if local < time(6, 0):
-            nome_extra, ini, fim = "Turno Madrugada", time(0, 0), time(6, 0)
-        else:
-            nome_extra, ini, fim = "Turno Noturno", time(22, 0), time(23, 59, 59)
-        atual = sessao.scalar(select(Turno).where(Turno.nome == nome_extra))
-        if atual is None:
-            atual = Turno(nome=nome_extra, hora_inicio=ini, hora_fim=fim)
-            sessao.add(atual)
-            sessao.flush()
+        atual = turnos[0] if local < time(14, 0) else turnos[-1]
     return atual
 
 

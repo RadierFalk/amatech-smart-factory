@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core import tempo
 from app.core.erros import ErroNegocio, NaoEncontrado
+from app.modulos.dashboard.constantes import TURNOS_PADRAO
 from app.modulos.dashboard.modelos import Perda, TipoPerda, Turno
 from app.modulos.qualidade.constantes import (
     CausaDefeitoReparo,
@@ -78,14 +79,14 @@ def _obter_ocorrencia_com_producao(sessao: Session, ocorrencia_id: int) -> tuple
 
 def _resolver_turno_e_tipo_perda(sessao: Session, agora: datetime, nome_tipo: str) -> tuple[int, int]:
     turnos = list(sessao.scalars(select(Turno).order_by(Turno.hora_inicio)))
+    if not turnos:
+        turnos = [Turno(nome=nome, hora_inicio=ini, hora_fim=fim) for nome, ini, fim in TURNOS_PADRAO]
+        sessao.add_all(turnos)
+        sessao.flush()
     hora_local = agora.astimezone(tempo.FUSO_FABRICA).time().replace(tzinfo=None)
     turno = next((t for t in turnos if t.hora_inicio <= hora_local < t.hora_fim), None)
-    if turno is None and turnos:
-        turno = turnos[0]
     if turno is None:
-        turno = Turno(nome="1º Turno (Padrão)", hora_inicio=time(0, 0), hora_fim=time(23, 59))
-        sessao.add(turno)
-        sessao.flush()
+        turno = turnos[0] if hora_local < time(14, 0) else turnos[-1]
 
     tipo = sessao.scalar(select(TipoPerda).where(func.lower(TipoPerda.nome) == nome_tipo.lower()))
     if tipo is None:
