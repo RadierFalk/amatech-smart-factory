@@ -778,7 +778,7 @@ def executar_ato(sessao: Session, numero: int) -> dict[str, Any]:
             "unidades_em_fct": len(op.unidades),
             "producao_id": op.unidades[0].id,
             "numero_serie": op.unidades[0].numero_serie,
-            "solicitacoes_operador": solicitacoes_ope["criadas"],
+            "solicitacoes_operador": solicitacoes_ope["itens"],
         }
 
     elif numero == 6:

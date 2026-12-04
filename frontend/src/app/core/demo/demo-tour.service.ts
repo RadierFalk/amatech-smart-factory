@@ -360,7 +360,7 @@ function passosParaAto(ato: AtoRoteiroDemo | null): PassoFocoDemo[] {
           personaNome: 'Carlos Oliveira',
           perfil: 'Almoxarife',
           acaoManipulacao: 'Digita o lote fiscal ZFM-PPB-2026-L01 na linha da OP-DEMO-DIA e clica em [Separar Kit e Baixar Estoque].',
-          relato: 'Carlos vincula o lote de insumos ao kit físico pelo formulário de Kitting, debitando o estoque para rastreabilidade SUFRAMA.',
+          relato: 'Carlos vincula o lote de insumos ao kit físico pelo formulário de Kitting para rastreabilidade SUFRAMA; o estoque baixa quando cada notebook termina a produção.',
           executarVisual: async (ex) => {
             const tab = await ex.aguardarElemento(() => buscarBotaoPorTexto(document, 'Separar Kits'));
             if (tab) await ex.clicarVisual(tab, 'Aba Separar Kits (ALM)', 200);

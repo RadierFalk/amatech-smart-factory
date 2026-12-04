@@ -36,7 +36,21 @@ export const TOM_OP: Record<StatusOP, Tom> = {
 
 export type OrigemFiscal = 'PPB_ZFM' | 'NACIONAL' | 'IMPORTADO';
 
-export type MotivoSolicitacao = 'KITTING_OP' | 'REPOSICAO_PERDA_LINHA' | 'REPOSICAO_REPARO' | 'UNITARIA';
+export type MotivoSolicitacao =
+  | 'KITTING_OP'
+  | 'REPOSICAO_PERDA_LINHA'
+  | 'REPOSICAO_REPARO'
+  | 'UNITARIA'
+  | 'REPOSICAO_ESTOQUE';
+
+/** Motivo da solicitação, em palavras. Reposição de estoque soma ao receber; os demais entregam à linha. */
+export const ROTULO_MOTIVO: Record<MotivoSolicitacao, string> = {
+  KITTING_OP: 'Kitting da OP',
+  REPOSICAO_PERDA_LINHA: 'Perda na linha',
+  REPOSICAO_REPARO: 'Reparo',
+  UNITARIA: 'Avulsa',
+  REPOSICAO_ESTOQUE: 'Reposição de estoque',
+};
 
 export interface ItemCTB {
   componente_id: number;
@@ -209,6 +223,7 @@ export interface NaoConformidade {
 
 export interface Solicitacao {
   id: number;
+  pedido_id?: number | null;
   producao_id: number | null;
   numero_serie: string | null;
   ordem_producao_id?: number | null;
@@ -230,6 +245,9 @@ export interface Solicitacao {
 export interface Baixa {
   id: number;
   solicitacao_id: number;
+  /** ENTRADA: recebimento de reposição (soma ao estoque); SAIDA: entrega à linha (tira do estoque). */
+  tipo: 'ENTRADA' | 'SAIDA';
+  motivo_solicitacao: MotivoSolicitacao;
   numero_serie: string | null;
   componente_nome: string;
   sku: string;
@@ -240,10 +258,43 @@ export interface Baixa {
   registrada_em: string;
 }
 
+/** Pedido de reposição de estoque: os itens gerados por um clique em "Solicitar a lista do modelo". */
+export interface PedidoReposicao {
+  id: number;
+  producao_id: number | null;
+  numero_serie: string | null;
+  status: StatusSolicitacao;
+  solicitante_nome: string;
+  criado_em: string;
+  itens: Solicitacao[];
+}
+
+export interface SolicitarListaResposta {
+  pedido_id: number | null;
+  itens: number;
+  com_estoque: number;
+}
+
+/** O que o notebook consumiu do estoque ao terminar a produção (Expedição ou Scrap). */
+export interface Consumo {
+  id: number;
+  producao_id: number;
+  numero_serie: string;
+  componente_id: number;
+  sku: string;
+  componente_nome: string;
+  quantidade: number;
+  lote_insumo: string | null;
+  origem_fiscal: string | null;
+  usuario_nome: string;
+  registrado_em: string;
+}
+
 export interface ProducaoDetalhe extends Producao {
   passagens: Passagem[];
   nao_conformidades: NaoConformidade[];
   solicitacoes: Solicitacao[];
+  consumos: Consumo[];
   materiais_pendentes: number;
   mesmo_modelo: Producao[];
   proxima_etapa_id: number | null;

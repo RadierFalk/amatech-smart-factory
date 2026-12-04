@@ -224,8 +224,30 @@ class NaoConformidade(Base):
     producao: Mapped[Producao] = relationship(lazy="joined")
 
 
+class PedidoReposicao(Base):
+    """Pedido de reposição de estoque: agrupa num só pedido os itens gerados por "Solicitar a lista do modelo".
+
+    Os itens são solicitações com motivo REPOSICAO_ESTOQUE; receber um item soma ao estoque.
+    """
+
+    __tablename__ = "pedidos_reposicao"
+    __table_args__ = (
+        Index("ix_pedidos_reposicao_producao", "producao_id"),
+        {"schema": "ras"},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    producao_id: Mapped[int | None] = mapped_column(ForeignKey("ras.producoes.id", ondelete="SET NULL"), nullable=True)
+    criado_por_id: Mapped[int] = mapped_column(ForeignKey("usr.usuarios.id"))
+    criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    producao: Mapped[Producao | None] = relationship(lazy="joined")
+    criado_por: Mapped[Usuario] = relationship(lazy="joined")
+    itens: Mapped[list["Solicitacao"]] = relationship(back_populates="pedido", lazy="selectin", order_by="Solicitacao.id")
+
+
 class Solicitacao(Base):
-    """Pedido de material de uma produção ao almoxarifado (RF014)."""
+    """Pedido de material ao almoxarifado (RF014). Com motivo REPOSICAO_ESTOQUE, é um item de PedidoReposicao."""
 
     __tablename__ = "solicitacoes"
     __table_args__ = (
@@ -235,10 +257,12 @@ class Solicitacao(Base):
         Index("ix_solicitacoes_producao", "producao_id"),
         Index("ix_solicitacoes_ordem_producao", "ordem_producao_id"),
         Index("ix_solicitacoes_status", "status"),
+        Index("ix_solicitacoes_pedido", "pedido_id"),
         {"schema": "ras"},
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    pedido_id: Mapped[int | None] = mapped_column(ForeignKey("ras.pedidos_reposicao.id", ondelete="CASCADE"), nullable=True)
     producao_id: Mapped[int | None] = mapped_column(ForeignKey("ras.producoes.id", ondelete="CASCADE"), nullable=True)
     ordem_producao_id: Mapped[int | None] = mapped_column(ForeignKey("ras.ordens_producao.id", ondelete="CASCADE"), nullable=True)
     componente_id: Mapped[int] = mapped_column(ForeignKey("ras.componentes.id"))
@@ -258,6 +282,7 @@ class Solicitacao(Base):
     criado_por_id: Mapped[int] = mapped_column(ForeignKey("usr.usuarios.id"))
     criada_em: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
+    pedido: Mapped[PedidoReposicao | None] = relationship(back_populates="itens")
     producao: Mapped[Producao | None] = relationship(lazy="joined")
     ordem_producao: Mapped[OrdemProducao | None] = relationship(back_populates="solicitacoes", lazy="joined")
     componente: Mapped[Componente] = relationship(lazy="joined")
@@ -269,9 +294,15 @@ class Solicitacao(Base):
     def quantidade_baixada(self) -> int:
         return sum(b.quantidade for b in self.baixas)
 
+    @property
+    def reposicao(self) -> bool:
+        """Pedido de reposição: receber soma ao estoque. Os demais motivos entregam à linha e tiram do estoque."""
+        return self.motivo_solicitacao == MotivoSolicitacao.REPOSICAO_ESTOQUE.value
+
 
 class Baixa(Base):
-    """Saída de material do estoque para atender uma solicitação (RF015)."""
+    """Movimento que atende uma solicitação (RF015): entrada no estoque se a solicitação é de reposição,
+    saída (entrega à linha) nos demais motivos."""
 
     __tablename__ = "baixas"
     __table_args__ = (
@@ -289,4 +320,28 @@ class Baixa(Base):
     registrada_em: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
     solicitacao: Mapped[Solicitacao] = relationship(back_populates="baixas")
+    usuario: Mapped[Usuario] = relationship(lazy="joined")
+
+
+class Consumo(Base):
+    """Consumo da lista do modelo quando a produção termina (Expedição ou Scrap): é aqui que o estoque baixa."""
+
+    __tablename__ = "consumos"
+    __table_args__ = (
+        CheckConstraint("quantidade > 0", name="quantidade_positiva"),
+        Index("ux_consumos_producao_componente", "producao_id", "componente_id", unique=True),
+        {"schema": "ras"},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    producao_id: Mapped[int] = mapped_column(ForeignKey("ras.producoes.id", ondelete="CASCADE"))
+    componente_id: Mapped[int] = mapped_column(ForeignKey("ras.componentes.id"))
+    usuario_id: Mapped[int] = mapped_column(ForeignKey("usr.usuarios.id"))
+    quantidade: Mapped[int] = mapped_column(Integer)
+    lote_insumo: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    origem_fiscal: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    registrado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    producao: Mapped[Producao] = relationship(lazy="joined")
+    componente: Mapped[Componente] = relationship(lazy="joined")
     usuario: Mapped[Usuario] = relationship(lazy="joined")

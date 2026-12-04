@@ -81,6 +81,8 @@ class MotivoSolicitacao(StrEnum):
     REPOSICAO_PERDA_LINHA = "REPOSICAO_PERDA_LINHA"
     REPOSICAO_REPARO = "REPOSICAO_REPARO"
     UNITARIA = "UNITARIA"
+    # Pedido de compra/abastecimento: receber SOMA ao estoque (os outros motivos entregam à linha e tiram do estoque)
+    REPOSICAO_ESTOQUE = "REPOSICAO_ESTOQUE"
 
 
 class Origem(StrEnum):

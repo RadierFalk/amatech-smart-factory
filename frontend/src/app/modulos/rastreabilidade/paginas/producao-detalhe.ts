@@ -7,7 +7,14 @@ import { Observable, firstValueFrom } from 'rxjs';
 import { mensagemDeErro } from '../../../core/erros';
 import { Etiqueta } from '../../../shared/etiqueta';
 import { FUSO_FABRICA } from '../../manutencao/mnt.modelos';
-import { ProducaoDetalhe, ROTULO_SOLICITACAO, TOM_SOLICITACAO, rotuloOrigem } from '../ras.modelos';
+import {
+  MotivoSolicitacao,
+  ProducaoDetalhe,
+  ROTULO_MOTIVO,
+  ROTULO_SOLICITACAO,
+  TOM_SOLICITACAO,
+  rotuloOrigem,
+} from '../ras.modelos';
 import { RasService } from '../ras.service';
 
 /** Ficha do notebook: etapa atual, mudança de etapa, histórico, não conformidades e materiais. */
@@ -113,17 +120,32 @@ import { RasService } from '../ras.service';
               <button type="button" class="btn" [disabled]="ocupado()" (click)="solicitarMateriais()">Solicitar a lista do modelo</button>
             }
           </div>
+          <p class="legenda">O botão pede reposição só dos componentes com estoque baixo ou insuficiente. A lista do modelo
+            sai do estoque quando a produção termina (Expedição ou Scrap).</p>
           @if (p.solicitacoes.length) {
             <div class="tabela-rolagem"><table class="tabela">
-              <thead><tr><th scope="col">Componente</th><th scope="col" class="num">Pedida</th><th scope="col" class="num">Entregue</th>
-                <th scope="col">Situação</th></tr></thead>
+              <thead><tr><th scope="col">Componente</th><th scope="col">Tipo</th><th scope="col" class="num">Pedida</th>
+                <th scope="col" class="num">Atendida</th><th scope="col">Situação</th></tr></thead>
               <tbody>@for (s of p.solicitacoes; track s.id) {
                 <tr><td><span class="codigo">{{ s.sku }}</span> {{ s.componente_nome }}</td>
+                  <td>{{ motivo(s.motivo_solicitacao) }}@if (s.pedido_id) { <span class="legenda"> · pedido nº {{ s.pedido_id }}</span> }</td>
                   <td class="num">{{ s.quantidade }}</td><td class="num">{{ s.quantidade_baixada }}</td>
                   <td><am-etiqueta [texto]="rotuloSolicitacao[s.status]" [tom]="tomSolicitacao[s.status]" /></td></tr>
               }</tbody>
             </table></div>
           } @else { <p class="legenda">Nenhum material solicitado.</p> }
+          @if (p.consumos.length) {
+            <h3 class="titulo-secao consumo-titulo">Consumido do estoque</h3>
+            <div class="tabela-rolagem"><table class="tabela">
+              <thead><tr><th scope="col">Componente</th><th scope="col" class="num">Quantidade</th><th scope="col">Lote</th>
+                <th scope="col">Quando</th></tr></thead>
+              <tbody>@for (c of p.consumos; track c.id) {
+                <tr><td><span class="codigo">{{ c.sku }}</span> {{ c.componente_nome }}</td>
+                  <td class="num">{{ c.quantidade }}</td><td class="codigo">{{ c.lote_insumo ?? '—' }}</td>
+                  <td>{{ c.registrado_em | date: 'dd/MM HH:mm' : fuso }} · {{ c.usuario_nome }}</td></tr>
+              }</tbody>
+            </table></div>
+          }
         </section>
 
         @if (p.mesmo_modelo.length) {
@@ -164,6 +186,7 @@ import { RasService } from '../ras.service';
     .mesmo-modelo { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: var(--space-3); }
     .lote-check { display: flex; align-items: center; gap: var(--space-2); font-size: 13px; cursor: pointer;
       input { width: auto; min-height: 0; } }
+    .consumo-titulo { margin-top: var(--space-4); }
   `,
 })
 export class ProducaoDetalheTela implements OnInit {
@@ -177,6 +200,10 @@ export class ProducaoDetalheTela implements OnInit {
   protected readonly fuso = FUSO_FABRICA;
   protected readonly rotuloSolicitacao = ROTULO_SOLICITACAO;
   protected readonly tomSolicitacao = TOM_SOLICITACAO;
+
+  protected motivo(m: MotivoSolicitacao | string | undefined): string {
+    return ROTULO_MOTIVO[(m ?? 'UNITARIA') as MotivoSolicitacao] ?? m ?? '';
+  }
   protected readonly origem = rotuloOrigem;
 
   protected readonly p = signal<ProducaoDetalhe | null>(null);
@@ -300,7 +327,12 @@ export class ProducaoDetalheTela implements OnInit {
     this.erro.set(null);
     try {
       const r = await firstValueFrom(this.ras.solicitarMateriais(this.p()!.id));
-      this.aviso.set(`${r.criadas} solicitação(ões) criada(s)${r.ignoradas ? `; ${r.ignoradas} componente(s) já tinham pedido ativo` : ''}.`);
+      this.aviso.set(
+        r.pedido_id
+          ? `Pedido de reposição nº ${r.pedido_id} criado com ${r.itens} componente(s) de estoque baixo`
+            + `${r.com_estoque ? `; ${r.com_estoque} com estoque suficiente ficaram fora` : ''}. Receba-o em Materiais.`
+          : `Nada a pedir: o estoque, contando a reposição já a caminho, cobre os ${r.com_estoque} componente(s) da lista.`,
+      );
       this.mostrar(await firstValueFrom(this.ras.producao(this.p()!.id)));
     } catch (e) {
       this.erro.set(mensagemDeErro(e));

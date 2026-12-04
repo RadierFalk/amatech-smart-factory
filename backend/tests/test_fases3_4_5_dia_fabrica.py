@@ -492,7 +492,8 @@ def test_fase5_dia_na_fabrica_12_atos_e_kpis_dashboard(cliente, sessao, relogio)
     assert det["qualidade_pim"]["fpy_pct"] == 60.0
     assert det["qualidade_pim"]["scrap"] == 1
     assert det["qualidade_pim"]["perdas_automaticas"] == 2  # 1 LCD no reparo + 1 notebook Scrap MRB
-    assert det["conformidade_ppb"]["ppb_zfm"] >= 10
+    # Consumo no fim da produção: 2 componentes PPB/ZFM do modelo × 5 notebooks (4 expedidos + 1 Scrap)
+    assert det["conformidade_ppb"]["ppb_zfm"] == 10
     assert det["conformidade_ppb"]["unidades_expedidas"] == 4
 
     # Verificar endpoint /api/dsh/painel com token do Gestor

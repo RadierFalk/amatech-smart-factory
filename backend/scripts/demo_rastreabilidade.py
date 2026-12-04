@@ -10,15 +10,25 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core import tempo
-from app.modulos.rastreabilidade.constantes import ETAPAS_PADRAO, PREFIXO_SERIE, StatusSolicitacao
+from app.modulos.rastreabilidade.constantes import (
+    ETAPA_FINAL,
+    ETAPA_SCRAP,
+    ETAPAS_PADRAO,
+    PREFIXO_SERIE,
+    MotivoSolicitacao,
+    StatusSolicitacao,
+)
+from app.modulos.rastreabilidade.materiais import quantidade_a_repor
 from app.modulos.rastreabilidade.modelos import (
     Baixa,
     Componente,
+    Consumo,
     Etapa,
     Modelo,
     ModeloComponente,
     NaoConformidade,
     Passagem,
+    PedidoReposicao,
     Producao,
     Solicitacao,
 )
@@ -147,25 +157,43 @@ def popular(sessao: Session, pessoas: dict[str, Usuario]) -> list[str]:
         p.atualizada_em = momento
         p.responsavel_id = (inspetor if caminho[-1] in ("Teste Elétrico (ICT)", "Teste Funcional (FCT)", "Burn-in", "Inspeção de Qualidade (OQC)", "Reprovado (Triagem)") else resp).id
 
-        # Materiais: as 25 primeiras pedem a lista do modelo; 17 a 22 ficam com baixa parcial (pendências).
-        if i > 25:
-            continue
-        for k, item in enumerate(sorted(p.modelo.componentes, key=lambda x: x.componente_id)):
-            completa = i <= 16 or (17 <= i <= 22 and k % 2 == 0)
-            s = Solicitacao(producao_id=p.id, componente_id=item.componente_id, quantidade=item.quantidade,
-                            status=(StatusSolicitacao.ATENDIDA if completa else StatusSolicitacao.PENDENTE).value,
-                            criado_por_id=operadores[0].id, criada_em=inicio + timedelta(minutes=5))
-            sessao.add(s)
-            if completa:
-                sessao.flush()
-                sessao.add(Baixa(solicitacao_id=s.id, usuario_id=almox.id, quantidade=item.quantidade,
-                                 registrada_em=inicio + timedelta(minutes=20)))
+        # Materiais: a lista do modelo sai do estoque quando a produção termina (Expedição ou Scrap).
+        if caminho[-1] in (ETAPA_FINAL, ETAPA_SCRAP):
+            for item in p.modelo.componentes:
+                sessao.add(Consumo(producao_id=p.id, componente_id=item.componente_id, usuario_id=resp.id,
+                                   quantidade=item.quantidade, origem_fiscal=item.componente.origem_fiscal,
+                                   registrado_em=momento))
                 item.componente.estoque -= item.quantidade
 
-    # Alertas de estoque crítico e de pendência maior que o estoque, como no sistema antigo.
+    # Estoque crítico (alertas) e os dois tipos de pedido de reposição: um já recebido e um aguardando o almoxarifado.
     componentes["BAT-45WH"].estoque = 4
     componentes["LCD-156-FHD"].estoque = 38
     sessao.flush()
+    producoes = {p.numero_serie: p for p in sessao.scalars(select(Producao))}
+    recebido = PedidoReposicao(producao_id=producoes[f"{PREFIXO_SERIE}-000012"].id, criado_por_id=operadores[0].id,
+                               criado_em=agora - timedelta(days=3))
+    pendente = PedidoReposicao(producao_id=producoes[f"{PREFIXO_SERIE}-000025"].id, criado_por_id=operadores[1].id,
+                               criado_em=agora - timedelta(hours=2))
+    sessao.add_all([recebido, pendente])
+    sessao.flush()
+    for sku, qtd in (("SSD-256-NV", 120), ("RAM-16G-D4", 80)):
+        s = Solicitacao(pedido_id=recebido.id, producao_id=recebido.producao_id, componente_id=componentes[sku].id,
+                        quantidade=qtd, status=StatusSolicitacao.ATENDIDA.value,
+                        motivo_solicitacao=MotivoSolicitacao.REPOSICAO_ESTOQUE.value,
+                        criado_por_id=recebido.criado_por_id, criada_em=recebido.criado_em)
+        sessao.add(s)
+        sessao.flush()
+        # O recebimento já está somado ao estoque inicial do componente.
+        sessao.add(Baixa(solicitacao_id=s.id, usuario_id=almox.id, quantidade=qtd,
+                         registrada_em=recebido.criado_em + timedelta(hours=5)))
+    for sku in ("BAT-45WH", "LCD-156-FHD"):
+        c = componentes[sku]
+        sessao.add(Solicitacao(pedido_id=pendente.id, producao_id=pendente.producao_id, componente_id=c.id,
+                               quantidade=quantidade_a_repor(c.estoque, 1), status=StatusSolicitacao.PENDENTE.value,
+                               motivo_solicitacao=MotivoSolicitacao.REPOSICAO_ESTOQUE.value,
+                               criado_por_id=pendente.criado_por_id, criada_em=pendente.criado_em))
+    sessao.flush()
     feito += [f"ras.componentes: {len(COMPONENTES)} componentes", f"ras.modelos: {len(MODELOS)} modelos com a lista de componentes",
-              "ras.producoes: 30 produções (AMT-000001 a AMT-000030) com histórico e materiais"]
+              "ras.producoes: 30 produções (AMT-000001 a AMT-000030) com histórico e consumo de materiais",
+              "ras.pedidos_reposicao: 2 pedidos de reposição (1 recebido, 1 pendente)"]
     return feito

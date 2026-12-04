@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.erros import ErroNegocio, NaoEncontrado
-from app.modulos.rastreabilidade.constantes import ORDEM_LATERAL, SOLICITACAO_ABERTA
+from app.modulos.rastreabilidade.constantes import ORDEM_LATERAL, SOLICITACAO_ABERTA, MotivoSolicitacao
 from app.modulos.rastreabilidade.modelos import (
     Componente,
     Etapa,
@@ -78,9 +78,10 @@ def excluir_etapa(sessao: Session, etapa_id: int) -> None:
 
 
 def pendente_por_componente(sessao: Session) -> dict[int, int]:
-    """Quantidade solicitada e ainda não baixada (solicitações PENDENTE/PARCIAL), por componente."""
+    """Quantidade pedida à linha e ainda não entregue (PENDENTE/PARCIAL), por componente. Reposição não conta."""
     pendente: dict[int, int] = {}
-    for s in sessao.scalars(select(Solicitacao).where(Solicitacao.status.in_(SOLICITACAO_ABERTA))):
+    for s in sessao.scalars(select(Solicitacao).where(Solicitacao.status.in_(SOLICITACAO_ABERTA),
+                                                      Solicitacao.motivo_solicitacao != MotivoSolicitacao.REPOSICAO_ESTOQUE.value)):
         pendente[s.componente_id] = pendente.get(s.componente_id, 0) + s.quantidade - s.quantidade_baixada
     return pendente
 

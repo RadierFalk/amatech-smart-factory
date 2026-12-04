@@ -13,6 +13,7 @@ from app.core.rbac import Perfil
 from app.modulos.manutencao.modelos import Equipamento
 from app.modulos.qualidade.modelos import Estacao, Produto, TipoDefeito
 from app.modulos.rastreabilidade.constantes import ETAPAS_PADRAO
+from app.modulos.rastreabilidade.materiais import quantidade_a_repor
 from app.modulos.rastreabilidade.modelos import Componente, Etapa, Modelo, ModeloComponente, NaoConformidade, Passagem
 
 AGORA = datetime(2026, 11, 12, 2, 30, tzinfo=UTC)  # 22:30 de 11/11 em Manaus
@@ -152,55 +153,198 @@ def test_excluir_producao(cliente, token_de, ras):
     p = nova_producao(cliente, token_de("OPE-0001"), ras)
     assert cliente.delete(f"/api/ras/producoes/{p['id']}", headers=token_de("OPE-0001")).status_code == 403
 
-    cliente.post(f"/api/ras/producoes/{p['id']}/solicitar-materiais", headers=token_de("OPE-0001"))
-    sol = cliente.get("/api/ras/solicitacoes", headers=token_de("ALM-0001")).json()[0]
+    # Uma entrega à linha (solicitação unitária) bloqueia a exclusão.
+    sol = cliente.post("/api/ras/solicitacoes", headers=token_de("OPE-0001"),
+                       json={"producao_id": p["id"], "componente_id": ras["ram"], "quantidade": 1}).json()
     cliente.post("/api/ras/baixas", headers=token_de("ALM-0001"), json={"solicitacao_id": sol["id"], "quantidade": 1})
     r = cliente.delete(f"/api/ras/producoes/{p['id']}", headers=token_de("GES-0001"))
-    assert r.status_code == 409 and "baixas" in r.text
+    assert r.status_code == 409 and "entregas" in r.text
 
+    # O pedido de reposição é do estoque: sobrevive à exclusão do notebook, só perde o vínculo.
     outra = nova_producao(cliente, token_de("OPE-0001"), ras)
+    pedido = cliente.post(f"/api/ras/producoes/{outra['id']}/solicitar-materiais", headers=token_de("OPE-0001")).json()
     assert cliente.delete(f"/api/ras/producoes/{outra['id']}", headers=token_de("GES-0001")).status_code == 204
     assert cliente.get(f"/api/ras/producoes/{outra['id']}", headers=token_de("GES-0001")).status_code == 404
+    depois = cliente.get(f"/api/ras/pedidos-reposicao/{pedido['pedido_id']}", headers=token_de("ALM-0001")).json()
+    assert depois["producao_id"] is None and len(depois["itens"]) == 2
 
 
 # ---------------------------------------------------------------- materiais
 
 
-def test_fluxo_de_materiais_com_estoque(cliente, token_de, ras, sessao):
+def test_quantidade_a_repor():
+    # Estoque projetado, necessidade do notebook -> quanto pedir (o estoque fica acima do limite crítico de 50)
+    assert quantidade_a_repor(200, 1) == 0     # sobra: não pede
+    assert quantidade_a_repor(51, 1) == 0      # acima do crítico e cobre o notebook
+    assert quantidade_a_repor(50, 1) == 2      # no limite crítico: depois de consumir 1, fica com 51
+    assert quantidade_a_repor(10, 1) == 42
+    assert quantidade_a_repor(60, 70) == 61    # insuficiente mesmo acima do crítico
+
+
+def test_solicitar_lista_gera_um_pedido_de_reposicao(cliente, token_de, ras):
     ope, alm = token_de("OPE-0001"), token_de("ALM-0001")
     p = nova_producao(cliente, ope, ras)
 
-    r = cliente.post(f"/api/ras/producoes/{p['id']}/solicitar-materiais", headers=ope)
-    assert r.json() == {"criadas": 2, "ignoradas": 0}
-    assert cliente.post(f"/api/ras/producoes/{p['id']}/solicitar-materiais", headers=ope).json() == {"criadas": 0, "ignoradas": 2}
+    # CPU (10) e RAM (3) estão no limite crítico: um único pedido com os dois itens.
+    r = cliente.post(f"/api/ras/producoes/{p['id']}/solicitar-materiais", headers=ope).json()
+    assert r["itens"] == 2 and r["com_estoque"] == 0 and r["pedido_id"]
+    # De novo: o que já foi pedido conta como estoque a caminho, então nada é pedido outra vez.
+    assert cliente.post(f"/api/ras/producoes/{p['id']}/solicitar-materiais", headers=ope).json() == {
+        "pedido_id": None, "itens": 0, "com_estoque": 2}
 
-    sols = {s["sku"]: s for s in cliente.get("/api/ras/solicitacoes", headers=alm, params={"producao_id": p["id"]}).json()}
-    ram = sols["RAM-8G-D4"]
-    assert ram["quantidade"] == 2 and ram["status"] == "PENDENTE"
+    pedidos = cliente.get("/api/ras/pedidos-reposicao", headers=alm).json()
+    assert len(pedidos) == 1 and pedidos[0]["status"] == "PENDENTE" and pedidos[0]["numero_serie"] == p["numero_serie"]
+    itens = {i["sku"]: i for i in pedidos[0]["itens"]}
+    assert (itens["CPU-I5-12"]["quantidade"], itens["RAM-8G-D4"]["quantidade"]) == (42, 50)
+    assert {i["motivo_solicitacao"] for i in itens.values()} == {"REPOSICAO_ESTOQUE"}
+
+
+def test_pedido_nao_e_criado_com_estoque_suficiente(cliente, token_de, ras, sessao):
+    for cid in (ras["cpu"], ras["ram"]):
+        sessao.get(Componente, cid).estoque = 195
+    sessao.commit()
+    ope = token_de("OPE-0001")
+    p = nova_producao(cliente, ope, ras)
+    r = cliente.post(f"/api/ras/producoes/{p['id']}/solicitar-materiais", headers=ope).json()
+    assert r == {"pedido_id": None, "itens": 0, "com_estoque": 2}
+    assert cliente.get("/api/ras/pedidos-reposicao", headers=token_de("ALM-0001")).json() == []
+
+
+def test_receber_reposicao_soma_ao_estoque(cliente, token_de, ras, sessao):
+    ope, alm = token_de("OPE-0001"), token_de("ALM-0001")
+    p = nova_producao(cliente, ope, ras)
+    pedido_id = cliente.post(f"/api/ras/producoes/{p['id']}/solicitar-materiais", headers=ope).json()["pedido_id"]
+    itens = {i["sku"]: i for i in cliente.get(f"/api/ras/pedidos-reposicao/{pedido_id}", headers=alm).json()["itens"]}
+    ram = itens["RAM-8G-D4"]
 
     assert cliente.post("/api/ras/baixas", headers=ope, json={"solicitacao_id": ram["id"], "quantidade": 1}).status_code == 403
-    b = cliente.post("/api/ras/baixas", headers=alm, json={"solicitacao_id": ram["id"], "quantidade": 1})
+    b = cliente.post("/api/ras/baixas", headers=alm, json={"solicitacao_id": ram["id"], "quantidade": 10})
     assert b.status_code == 201, b.text
-    s = cliente.get("/api/ras/solicitacoes", headers=alm, params={"status": "PARCIAL"}).json()
-    assert [x["id"] for x in s] == [ram["id"]] and s[0]["estoque"] == 2
+    assert b.json()["tipo"] == "ENTRADA"
+    sessao.expire_all()
+    assert sessao.get(Componente, ras["ram"]).estoque == 13   # 3 + 10
+    pedido = cliente.get(f"/api/ras/pedidos-reposicao/{pedido_id}", headers=alm).json()
+    assert pedido["status"] == "PARCIAL"
 
-    excede = cliente.post("/api/ras/baixas", headers=alm, json={"solicitacao_id": ram["id"], "quantidade": 2})
-    assert excede.status_code == 409 and "saldo" in excede.text
+    excede = cliente.post("/api/ras/baixas", headers=alm, json={"solicitacao_id": ram["id"], "quantidade": 41})
+    assert excede.status_code == 409 and "saldo" in excede.text   # saldo do item: 40
 
-    cliente.post("/api/ras/baixas", headers=alm, json={"solicitacao_id": ram["id"], "quantidade": 1})
-    atendida = cliente.get("/api/ras/solicitacoes", headers=alm, params={"status": "ATENDIDA"}).json()
-    assert [x["id"] for x in atendida] == [ram["id"]]
-
-    # Alterar a baixa devolve a diferença; excluir devolve tudo e a solicitação volta a ter pendência.
+    # Alterar ou excluir o recebimento desfaz a entrada.
     bid = b.json()["id"]
-    assert cliente.put(f"/api/ras/baixas/{bid}", headers=alm, json={"quantidade": 3}).status_code == 409  # passa do saldo
+    assert cliente.put(f"/api/ras/baixas/{bid}", headers=alm, json={"quantidade": 5}).status_code == 200
+    sessao.expire_all()
+    assert sessao.get(Componente, ras["ram"]).estoque == 8
     assert cliente.delete(f"/api/ras/baixas/{bid}", headers=alm).status_code == 204
     sessao.expire_all()
-    assert sessao.get(Componente, ras["ram"]).estoque == 2
-    assert cliente.get("/api/ras/solicitacoes", headers=alm, params={"status": "PARCIAL"}).json()[0]["id"] == ram["id"]
+    assert sessao.get(Componente, ras["ram"]).estoque == 3
 
-    excluir = cliente.delete(f"/api/ras/solicitacoes/{ram['id']}", headers=ope)
-    assert excluir.status_code == 409  # ainda tem uma baixa
+    # Receber o pedido inteiro: cada item soma o seu saldo.
+    recebido = cliente.post(f"/api/ras/pedidos-reposicao/{pedido_id}/receber", headers=alm)
+    assert recebido.status_code == 200, recebido.text
+    assert recebido.json()["status"] == "ATENDIDA"
+    sessao.expire_all()
+    assert (sessao.get(Componente, ras["cpu"]).estoque, sessao.get(Componente, ras["ram"]).estoque) == (52, 53)
+    assert cliente.post(f"/api/ras/pedidos-reposicao/{pedido_id}/receber", headers=alm).status_code == 409
+
+
+def test_desfazer_recebimento_ja_usado_e_recusado(cliente, token_de, ras, sessao):
+    ope, alm = token_de("OPE-0001"), token_de("ALM-0001")
+    p = nova_producao(cliente, ope, ras)
+    pedido_id = cliente.post(f"/api/ras/producoes/{p['id']}/solicitar-materiais", headers=ope).json()["pedido_id"]
+    ram = next(i for i in cliente.get(f"/api/ras/pedidos-reposicao/{pedido_id}", headers=alm).json()["itens"]
+               if i["sku"] == "RAM-8G-D4")
+    b = cliente.post("/api/ras/baixas", headers=alm, json={"solicitacao_id": ram["id"], "quantidade": 10}).json()
+    sessao.get(Componente, ras["ram"]).estoque = 4   # o que entrou já foi usado
+    sessao.commit()
+    r = cliente.delete(f"/api/ras/baixas/{b['id']}", headers=alm)
+    assert r.status_code == 409 and "já foi usado" in r.text
+
+
+def test_cancelar_pedido_de_reposicao(cliente, token_de, ras):
+    ope, alm = token_de("OPE-0001"), token_de("ALM-0001")
+    p = nova_producao(cliente, ope, ras)
+    pedido_id = cliente.post(f"/api/ras/producoes/{p['id']}/solicitar-materiais", headers=ope).json()["pedido_id"]
+    cancelado = cliente.post(f"/api/ras/pedidos-reposicao/{pedido_id}/cancelar", headers=ope).json()
+    assert cancelado["status"] == "CANCELADA"
+    assert cliente.get("/api/ras/pedidos-reposicao", headers=alm, params={"abertos": True}).json() == []
+    # Cancelado, o material deixa de contar como a caminho: pedir de novo gera outro pedido.
+    assert cliente.post(f"/api/ras/producoes/{p['id']}/solicitar-materiais", headers=ope).json()["itens"] == 2
+
+
+def test_entrega_a_linha_tira_do_estoque(cliente, token_de, ras, sessao):
+    """Solicitação unitária (e reparo/perda de linha) continua sendo saída: entregar tira do estoque."""
+    ope, alm = token_de("OPE-0001"), token_de("ALM-0001")
+    p = nova_producao(cliente, ope, ras)
+    s = cliente.post("/api/ras/solicitacoes", headers=ope,
+                     json={"producao_id": p["id"], "componente_id": ras["ram"], "quantidade": 2}).json()
+    b = cliente.post("/api/ras/baixas", headers=alm, json={"solicitacao_id": s["id"], "quantidade": 1})
+    assert b.status_code == 201 and b.json()["tipo"] == "SAIDA"
+    sessao.expire_all()
+    assert sessao.get(Componente, ras["ram"]).estoque == 2
+    assert cliente.delete(f"/api/ras/baixas/{b.json()['id']}", headers=alm).status_code == 204
+    sessao.expire_all()
+    assert sessao.get(Componente, ras["ram"]).estoque == 3
+
+
+def test_expedicao_consome_a_lista_do_modelo(cliente, token_de, ras, sessao):
+    h = token_de("ADM-0001")
+    p = nova_producao(cliente, h, ras)
+    expedicao = ras["etapa"]["Expedição"]
+
+    r = mudar(cliente, h, p["id"], expedicao)
+    assert r.status_code == 200, r.text
+    consumos = {c["sku"]: c["quantidade"] for c in r.json()["consumos"]}
+    assert consumos == {"CPU-I5-12": 1, "RAM-8G-D4": 2}
+    sessao.expire_all()
+    assert (sessao.get(Componente, ras["cpu"]).estoque, sessao.get(Componente, ras["ram"]).estoque) == (9, 1)
+
+    # Sair e voltar para a Expedição não consome de novo.
+    mudar(cliente, h, p["id"], ras["etapa"]["Embalagem"])
+    assert mudar(cliente, h, p["id"], expedicao).status_code == 200
+    sessao.expire_all()
+    assert sessao.get(Componente, ras["ram"]).estoque == 1
+
+    # Outro notebook: falta RAM (1 em estoque, precisa 2) -> Expedição recusada e nada é baixado.
+    outro = nova_producao(cliente, h, ras)
+    recusa = mudar(cliente, h, outro["id"], expedicao)
+    assert recusa.status_code == 409 and "RAM-8G-D4" in recusa.text
+    sessao.expire_all()
+    assert sessao.get(Componente, ras["cpu"]).estoque == 9
+    assert cliente.get(f"/api/ras/producoes/{outro['id']}", headers=h).json()["etapa_id"] != expedicao
+
+    # Excluir o notebook expedido devolve o que ele consumiu.
+    assert cliente.delete(f"/api/ras/producoes/{p['id']}", headers=token_de("GES-0001")).status_code == 204
+    sessao.expire_all()
+    assert (sessao.get(Componente, ras["cpu"]).estoque, sessao.get(Componente, ras["ram"]).estoque) == (10, 3)
+
+
+def test_scrap_tambem_consome_a_lista_do_modelo(cliente, token_de, ras, sessao):
+    h = token_de("ADM-0001")
+    p = nova_producao(cliente, h, ras)
+    r = mudar(cliente, h, p["id"], ras["etapa"]["Scrap"])
+    assert r.status_code == 200, r.text
+    assert {c["sku"]: c["quantidade"] for c in r.json()["consumos"]} == {"CPU-I5-12": 1, "RAM-8G-D4": 2}
+    sessao.expire_all()
+    assert (sessao.get(Componente, ras["cpu"]).estoque, sessao.get(Componente, ras["ram"]).estoque) == (9, 1)
+
+    # Sem estoque, o Scrap também é recusado (RAM: 1 em estoque, precisa 2).
+    outro = nova_producao(cliente, h, ras)
+    recusa = mudar(cliente, h, outro["id"], ras["etapa"]["Scrap"])
+    assert recusa.status_code == 409 and "Scrap" in recusa.text and "RAM-8G-D4" in recusa.text
+
+
+def test_expedicao_nao_desconta_o_que_ja_foi_entregue(cliente, token_de, ras, sessao):
+    """Entregas unitárias feitas antes da regra nova já tiraram do estoque: a Expedição só baixa o restante."""
+    h, alm = token_de("ADM-0001"), token_de("ALM-0001")
+    p = nova_producao(cliente, h, ras)
+    s = cliente.post("/api/ras/solicitacoes", headers=h,
+                     json={"producao_id": p["id"], "componente_id": ras["ram"], "quantidade": 2}).json()
+    cliente.post("/api/ras/baixas", headers=alm, json={"solicitacao_id": s["id"], "quantidade": 2})
+    r = mudar(cliente, h, p["id"], ras["etapa"]["Expedição"])
+    assert r.status_code == 200, r.text
+    assert {c["sku"]: c["quantidade"] for c in r.json()["consumos"]} == {"CPU-I5-12": 1}
+    sessao.expire_all()
+    assert (sessao.get(Componente, ras["cpu"]).estoque, sessao.get(Componente, ras["ram"]).estoque) == (9, 1)
 
 
 def test_baixa_maior_que_estoque_e_solicitacao_cancelada(cliente, token_de, ras):
@@ -368,7 +512,8 @@ def test_painel_e_relatorios(cliente, token_de, ras):
 
     estoque = cliente.get("/api/ras/relatorios/estoque", headers=h).json()
     ram = next(l for l in estoque["linhas"] if l["sku"] == "RAM-8G-D4")
-    assert (ram["pendente"], ram["saldo"], ram["situacao"]) == (2, 1, "CRÍTICO")
+    # O pedido de reposição não é demanda: entra como "em reposição" e não reduz o saldo.
+    assert (ram["pendente"], ram["em_reposicao"], ram["saldo"], ram["situacao"]) == (0, 50, 3, "CRÍTICO")
 
     ncs = cliente.get("/api/ras/relatorios/nao_conformidades", headers=h, params={"de": "2026-11-11", "ate": "2026-11-11"}).json()
     assert len(ncs["linhas"]) == 1 and ncs["colunas"][0] == {"chave": "data", "titulo": "Data", "formato": "data"}
@@ -466,7 +611,7 @@ def test_bloqueio_criacao_avulsa_unidades_operador(cliente, token_de, ras):
     assert r_gs.json()["numero_serie"].startswith("AMT-")
 
 
-def test_kitting_com_lote_insumo_obrigatorio(cliente, token_de, ras):
+def test_kitting_com_lote_insumo_obrigatorio(cliente, token_de, ras, sessao):
     """R4: Kitting exige lote_insumo (422 se ausente) e transiciona OP para AGUARDANDO_ABASTECIMENTO."""
     h_pcpm = token_de("PCP-0001")
     h_alm = token_de("ALM-0001")
@@ -489,6 +634,13 @@ def test_kitting_com_lote_insumo_obrigatorio(cliente, token_de, ras):
     r_ok = cliente.post(f"/api/ras/ordens/{op_id}/kitting", headers=h_alm, json={"lote_insumo": "LOTE-2026-001"})
     assert r_ok.status_code == 200, r_ok.text
     assert r_ok.json()["status_op"] == "AGUARDANDO_ABASTECIMENTO"
+    # O kitting só separa: o estoque baixa quando cada notebook chega à Expedição.
+    sessao.expire_all()
+    assert (sessao.get(Componente, ras["cpu"]).estoque, sessao.get(Componente, ras["ram"]).estoque) == (10, 3)
+    # E os itens do kitting não podem ser "entregues" em Materiais (isso tiraria do estoque fora da Expedição).
+    kit = next(s for s in cliente.get("/api/ras/solicitacoes", headers=h_alm).json() if s["motivo_solicitacao"] == "KITTING_OP")
+    r_entrega = cliente.post("/api/ras/baixas", headers=h_alm, json={"solicitacao_id": kit["id"], "quantidade": 1})
+    assert r_entrega.status_code == 409 and "Kitting" in r_entrega.text
 
 
 def test_confirmacao_abastecimento_linha(cliente, token_de, ras):

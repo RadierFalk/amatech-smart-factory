@@ -13,7 +13,7 @@ import { EstadoPainel, Kpi } from './painel';
     @if (estado.dados(); as d) {
       <div class="cabecalho-aba">
         <h1 class="titulo-tela titulo-aba">Materiais</h1>
-        <p class="legenda">Da Rastreabilidade: estoque de componentes e pedidos em aberto (agora) e baixas no período.
+        <p class="legenda">Da Rastreabilidade: estoque de componentes e pedidos à linha em aberto (agora) e saídas do estoque no período (entregas à linha e consumo das produções terminadas).
           Perdas lançadas no Dashboard.</p>
       </div>
 
@@ -24,7 +24,7 @@ import { EstadoPainel, Kpi } from './painel';
         <am-kpi rotulo="Estoque crítico" [valor]="numero(mt().estoque_critico.length)"
           [legenda]="'componentes com até ' + mt().limite_critico + ' un.'"
           [etiqueta]="insuficientes() ? insuficientes() + ' insuficiente(s)' : null" [tom]="insuficientes() ? 'critico' : null" />
-        <am-kpi rotulo="Baixas de material" [valor]="numero(mt().baixas)" [legenda]="numero(mt().unidades_baixadas) + ' unidades no período'" />
+        <am-kpi rotulo="Saídas de material" [valor]="numero(mt().baixas)" [legenda]="numero(mt().unidades_baixadas) + ' unidades no período'" />
         <am-kpi rotulo="Perdas" [valor]="numero(d.perdas.total) + ' un.'" legenda="lançadas no período" />
       </section>
 

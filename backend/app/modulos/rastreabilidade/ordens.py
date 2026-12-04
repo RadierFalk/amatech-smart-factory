@@ -18,7 +18,6 @@ from app.modulos.rastreabilidade.constantes import (
     StatusSolicitacao,
 )
 from app.modulos.rastreabilidade.modelos import (
-    Baixa,
     Componente,
     Modelo,
     OrdemProducao,
@@ -244,7 +243,10 @@ def executar_kitting(
     op_id: int,
     lote_insumo: str,
 ) -> OrdemProducao:
-    """Executa o kitting da OP pelo Almoxarife, vinculando lote_insumo e debitando estoque."""
+    """Executa o kitting da OP pelo Almoxarife: confere o estoque e vincula o lote_insumo aos itens separados.
+
+    Não desconta o estoque: a lista do modelo baixa quando cada notebook chega à Expedição.
+    """
     if not lote_insumo or not lote_insumo.strip():
         raise ErroNegocio("Lote de insumo é obrigatório para kitting.", status=422)
 
@@ -268,19 +270,9 @@ def executar_kitting(
                     f"Estoque insuficiente para componente {comp.sku}: disponível {comp.estoque}, necessário {sol.quantidade}.",
                     status=409,
                 )
-            comp.estoque -= sol.quantidade
             sol.lote_insumo = lote_limpo
             sol.origem_fiscal = comp.origem_fiscal
             sol.status = StatusSolicitacao.ATENDIDA.value
-            baixa = Baixa(
-                solicitacao_id=sol.id,
-                usuario_id=executor.id,
-                quantidade=sol.quantidade,
-                lote_insumo=lote_limpo,
-                origem_fiscal=comp.origem_fiscal,
-                registrada_em=agora,
-            )
-            sessao.add(baixa)
 
     op.status_op = StatusOP.AGUARDANDO_ABASTECIMENTO.value
     op.atualizado_em = agora

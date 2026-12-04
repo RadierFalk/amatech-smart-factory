@@ -39,7 +39,8 @@ def _auditados() -> dict[type, tuple[str, str, str | None, frozenset[str]]]:
         from app.modulos.manutencao.modelos import Chamado, ChamadoPeca, Equipamento, Peca
         from app.modulos.qualidade.modelos import Estacao, Ocorrencia, Produto, TipoDefeito
         from app.modulos.rastreabilidade.modelos import (
-            Baixa, Componente, Etapa, Modelo, ModeloComponente, NaoConformidade, Producao, Solicitacao,
+            Baixa, Componente, Consumo, Etapa, Modelo, ModeloComponente, NaoConformidade, PedidoReposicao, Producao,
+            Solicitacao,
         )
         from app.modulos.usuarios.modelos import Usuario
 
@@ -55,6 +56,8 @@ def _auditados() -> dict[type, tuple[str, str, str | None, frozenset[str]]]:
             NaoConformidade: ("RAS", "Não conformidade", None, nada),
             Solicitacao: ("RAS", "Pedido de material", None, nada),
             Baixa: ("RAS", "Baixa de material", None, nada),
+            PedidoReposicao: ("RAS", "Pedido de reposição", None, nada),
+            Consumo: ("RAS", "Consumo da produção", None, nada),
             Ocorrencia: ("QLD", "Ocorrência", None, nada),
             Produto: ("QLD", "Notebook", "numero_serie", nada),
             Estacao: ("QLD", "Estação", "nome", nada),

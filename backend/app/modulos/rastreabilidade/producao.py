@@ -5,6 +5,8 @@ Regras:
                  dia da fábrica) e grava a primeira passagem, na primeira etapa do fluxo.
 - RF006/008      Mudar de etapa grava quem mudou, quando, o novo responsável e a origem (manual, máquina, qualidade).
 - RF011          Reprovar exige a falha e o motivo, e gera uma não conformidade.
+- Consumo        Chegar a uma etapa de fim (Expedição ou Scrap) baixa do estoque a lista do modelo
+                 (materiais.consumir_lista_do_modelo); sem estoque, a mudança de etapa é recusada.
 - RF017          Máquinas informam a etapa pelo número de série; a mesma etapa de novo não grava nada.
 - Uma reprovação vinda de outro módulo com o mesmo id_externo não é aplicada duas vezes.
 Quem pode chamar cada função (persona) é decidido nas rotas.
@@ -17,13 +19,17 @@ from sqlalchemy.orm import Session
 
 from app.core import tempo
 from app.core.erros import ErroNegocio, NaoEncontrado
+from app.modulos.rastreabilidade import materiais
 from app.modulos.rastreabilidade.cadastros import etapa_por_nome, listar_etapas
 from app.modulos.rastreabilidade.constantes import (
     ETAPA_APROVADO,
+    ETAPA_FINAL,
+    ETAPA_SCRAP,
     ETAPA_MONTAGEM,
     ETAPA_REPROVADO,
     ORDEM_LATERAL,
     PREFIXO_SERIE,
+    MotivoSolicitacao,
     Origem,
     StatusOP,
 )
@@ -34,6 +40,7 @@ from app.modulos.rastreabilidade.modelos import (
     NaoConformidade,
     OrdemProducao,
     Passagem,
+    PedidoReposicao,
     Producao,
     Solicitacao,
 )
@@ -176,12 +183,19 @@ def alterar(sessao: Session, producao_id: int, *, modelo_id: int, responsavel_id
 
 def excluir(sessao: Session, producao_id: int) -> None:
     producao = obter(sessao, producao_id)
+    reposicao = Solicitacao.motivo_solicitacao == MotivoSolicitacao.REPOSICAO_ESTOQUE.value
     tem_baixa = sessao.scalar(
-        select(Baixa.id).join(Baixa.solicitacao).where(Solicitacao.producao_id == producao_id).limit(1)
+        select(Baixa.id).join(Baixa.solicitacao).where(Solicitacao.producao_id == producao_id, ~reposicao).limit(1)
     )
     if tem_baixa:
-        raise ErroNegocio("Há baixas de material nesta produção. Exclua as baixas antes "
+        raise ErroNegocio("Há entregas de material nesta produção. Exclua as entregas antes "
                           "(o estoque é devolvido).", status=409)
+    # Pedidos de reposição são do estoque, não do notebook: continuam existindo, só perdem o vínculo.
+    for item in sessao.scalars(select(Solicitacao).where(Solicitacao.producao_id == producao_id, reposicao)):
+        item.producao_id = None
+    for pedido in sessao.scalars(select(PedidoReposicao).where(PedidoReposicao.producao_id == producao_id)):
+        pedido.producao_id = None
+    materiais.devolver_consumos(sessao, producao_id)
     for modelo in (NaoConformidade, Solicitacao, Passagem):
         for item in sessao.scalars(select(modelo).where(modelo.producao_id == producao_id)):
             sessao.delete(item)
@@ -233,6 +247,10 @@ def avancar_etapa(
     falha, motivo = (descricao_falha or "").strip(), (motivo_reprovacao or "").strip()
     if reprovar and not (falha and motivo):
         raise ErroNegocio("Para reprovar, informe a falha encontrada e o motivo da reprovação.", status=422)
+
+    if etapa.nome.strip().lower() in (ETAPA_FINAL.lower(), ETAPA_SCRAP.lower()):
+        # Fim da produção: expedido ou sucateado, o notebook levou os componentes. Recusa se faltar estoque.
+        materiais.consumir_lista_do_modelo(sessao, executor, producao, etapa.nome)
 
     agora = tempo.agora()
     producao.etapa_id = etapa.id

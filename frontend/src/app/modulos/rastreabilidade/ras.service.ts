@@ -7,6 +7,7 @@ import {
   Baixa,
   BaixarSolicitacaoEntrada,
   Componente,
+  Consumo,
   CTBResposta,
   Etapa,
   KittingEntrada,
@@ -15,12 +16,14 @@ import {
   OrdemProducao,
   OrdemProducaoCriar,
   PainelRas,
+  PedidoReposicao,
   PermissoesRas,
   Producao,
   ProducaoDetalhe,
   RecusarSolicitacaoEntrada,
   Relatorio,
   Solicitacao,
+  SolicitarListaResposta,
   StatusSolicitacao,
 } from './ras.modelos';
 
@@ -191,8 +194,9 @@ export class RasService {
     return this.http.post<ProducaoDetalhe>(`${this.base}/producoes/${id}/nao-conformidades`, dados);
   }
 
+  /** Gera um único pedido de reposição com os componentes de estoque baixo ou insuficiente (ou nenhum). */
   solicitarMateriais(id: number) {
-    return this.http.post<{ criadas: number; ignoradas: number }>(`${this.base}/producoes/${id}/solicitar-materiais`, {});
+    return this.http.post<SolicitarListaResposta>(`${this.base}/producoes/${id}/solicitar-materiais`, {});
   }
 
   // ---- materiais
@@ -209,6 +213,24 @@ export class RasService {
 
   excluirSolicitacao(id: number) {
     return this.http.delete<void>(`${this.base}/solicitacoes/${id}`);
+  }
+
+  pedidosReposicao(abertos = false): Observable<PedidoReposicao[]> {
+    const params = abertos ? new HttpParams().set('abertos', true) : undefined;
+    return this.http.get<PedidoReposicao[]>(`${this.base}/pedidos-reposicao`, { params });
+  }
+
+  /** Recebe o saldo de todos os itens do pedido: cada item soma ao estoque. */
+  receberPedido(id: number) {
+    return this.http.post<PedidoReposicao>(`${this.base}/pedidos-reposicao/${id}/receber`, {});
+  }
+
+  cancelarPedido(id: number) {
+    return this.http.post<PedidoReposicao>(`${this.base}/pedidos-reposicao/${id}/cancelar`, {});
+  }
+
+  consumos(): Observable<Consumo[]> {
+    return this.http.get<Consumo[]>(`${this.base}/consumos`);
   }
 
   baixas(): Observable<Baixa[]> {

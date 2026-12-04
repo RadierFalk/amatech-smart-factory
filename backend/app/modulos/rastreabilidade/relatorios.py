@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.core import tempo
 from app.core.erros import NaoEncontrado
 from app.modulos.rastreabilidade.cadastros import listar_componentes, listar_etapas, pendente_por_componente
+from app.modulos.rastreabilidade.materiais import em_reposicao_por_componente
 from app.modulos.rastreabilidade.constantes import ESTOQUE_CRITICO, ETAPA_APROVADO, ETAPA_FINAL, ETAPA_REPROVADO, SOLICITACAO_ABERTA
 from app.modulos.rastreabilidade.modelos import NaoConformidade, Producao, Solicitacao
 
@@ -82,15 +83,17 @@ def _rel_producao(sessao: Session, de, ate):
 
 def _rel_estoque(sessao: Session, de, ate):
     pendente = pendente_por_componente(sessao)
+    a_caminho = em_reposicao_por_componente(sessao)
     linhas = []
     for c in listar_componentes(sessao, incluir_inativos=True):
         pend = pendente.get(c.id, 0)
         saldo = c.estoque - pend
         situacao = "INSUFICIENTE" if saldo < 0 else "CRÍTICO" if c.estoque <= ESTOQUE_CRITICO else "OK"
         linhas.append({"sku": c.sku, "componente": c.nome, "estoque": c.estoque, "pendente": pend,
-                       "saldo": saldo, "situacao": situacao})
+                       "em_reposicao": a_caminho.get(c.id, 0), "saldo": saldo, "situacao": situacao})
     colunas = [("sku", "SKU", "texto"), ("componente", "Componente", "texto"), ("estoque", "Estoque", "numero"),
-               ("pendente", "Solicitado e não baixado", "numero"), ("saldo", "Saldo após pendências", "numero"),
+               ("pendente", "Pedido à linha e não entregue", "numero"),
+               ("em_reposicao", "Em reposição (a receber)", "numero"), ("saldo", "Saldo após pendências", "numero"),
                ("situacao", "Situação", "texto")]
     return "Estoque de componentes e pendências de material", colunas, linhas
 

@@ -21,6 +21,7 @@ from app.modulos.rastreabilidade.esquemas import (
     BaixaSaida,
     BaixarSolicitacaoEntrada,
     CTBResposta,
+    ConsumoSaida,
     ComponenteAlterar,
     ComponenteCriar,
     ComponenteSaida,
@@ -37,7 +38,9 @@ from app.modulos.rastreabilidade.esquemas import (
     OrdemProducaoCriar,
     OrdemProducaoSaida,
     PassagemSaida,
+    PedidoReposicaoSaida,
     PermissoesRas,
+    SolicitarListaSaida,
     ProducaoAlterar,
     ProducaoCriar,
     ProducaoDetalhe,
@@ -81,6 +84,7 @@ def _detalhe(sessao, p) -> ProducaoDetalhe:
         passagens=[PassagemSaida.de(h) for h in producao.passagens(sessao, p.id)],
         nao_conformidades=[NaoConformidadeSaida.de(n) for n in producao.nao_conformidades(sessao, p.id)],
         solicitacoes=[SolicitacaoSaida.de(s) for s in solicitacoes],
+        consumos=[ConsumoSaida.de(c) for c in materiais.listar_consumos(sessao, producao_id=p.id)],
         materiais_pendentes=sum(1 for s in solicitacoes if s.status in ("PENDENTE", "PARCIAL")),
         mesmo_modelo=[ProducaoSaida.de(o) for o in producao.mesmo_modelo(sessao, p)],
         proxima_etapa_id=proxima.id if proxima else None,
@@ -301,9 +305,10 @@ def registrar_nao_conformidade(producao_id: int, dados: NaoConformidadeEntrada, 
     return _detalhe(sessao, producao.obter(sessao, producao_id))
 
 
-@rotas.post("/producoes/{producao_id}/solicitar-materiais", dependencies=[_pode(*SOLICITAR)])
+@rotas.post("/producoes/{producao_id}/solicitar-materiais", response_model=SolicitarListaSaida,
+            dependencies=[_pode(*SOLICITAR)])
 def solicitar_materiais(producao_id: int, sessao: SessaoDep, usuario: UsuarioAtual):
-    """Cria uma solicitação por componente da lista do modelo (sem repetir os que já têm solicitação ativa)."""
+    """Gera um único pedido de reposição com os componentes do modelo de estoque baixo ou insuficiente."""
     return materiais.solicitar_lista_do_modelo(sessao, usuario, producao_id)
 
 
@@ -349,6 +354,35 @@ def recusar_solicitacao(solicitacao_id: int, dados: RecusarSolicitacaoEntrada, s
     return SolicitacaoSaida.de(materiais.recusar_solicitacao(
         sessao, usuario, solicitacao_id=solicitacao_id, motivo_recusa=dados.motivo_recusa
     ))
+
+
+@rotas.get("/pedidos-reposicao", response_model=list[PedidoReposicaoSaida])
+def listar_pedidos_reposicao(sessao: SessaoDep, abertos: bool = False):
+    return [PedidoReposicaoSaida.de(p) for p in materiais.listar_pedidos(sessao, abertos=abertos)]
+
+
+@rotas.get("/pedidos-reposicao/{pedido_id}", response_model=PedidoReposicaoSaida)
+def obter_pedido_reposicao(pedido_id: int, sessao: SessaoDep):
+    return PedidoReposicaoSaida.de(materiais.obter_pedido(sessao, pedido_id))
+
+
+@rotas.post("/pedidos-reposicao/{pedido_id}/receber", response_model=PedidoReposicaoSaida,
+            dependencies=[_pode(*BAIXAR)])
+def receber_pedido_reposicao(pedido_id: int, sessao: SessaoDep, usuario: UsuarioAtual):
+    """Recebe o saldo de todos os itens em aberto do pedido: cada item soma ao estoque."""
+    return PedidoReposicaoSaida.de(materiais.receber_pedido(sessao, usuario, pedido_id))
+
+
+@rotas.post("/pedidos-reposicao/{pedido_id}/cancelar", response_model=PedidoReposicaoSaida,
+            dependencies=[_pode(*SOLICITAR)])
+def cancelar_pedido_reposicao(pedido_id: int, sessao: SessaoDep):
+    """Cancela os itens ainda não recebidos; o que já entrou no estoque fica."""
+    return PedidoReposicaoSaida.de(materiais.cancelar_pedido(sessao, pedido_id))
+
+
+@rotas.get("/consumos", response_model=list[ConsumoSaida])
+def listar_consumos(sessao: SessaoDep, producao_id: int | None = None):
+    return [ConsumoSaida.de(c) for c in materiais.listar_consumos(sessao, producao_id=producao_id)]
 
 
 @rotas.get("/baixas", response_model=list[BaixaSaida])

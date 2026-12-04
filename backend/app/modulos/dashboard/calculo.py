@@ -57,13 +57,16 @@ from app.modulos.rastreabilidade.constantes import (
     ETAPA_TRIAGEM,
     ORDEM_LATERAL,
     SOLICITACAO_ABERTA,
+    MotivoSolicitacao,
     OrigemFiscal,
     StatusSolicitacao,
 )
 
 _ETAPAS_APROVADO = (ETAPA_APROVADO, ETAPA_APROVADO_RAS)
 _ETAPAS_REPROVADO = (ETAPA_REPROVADO, ETAPA_REPROVADO_RAS)
-from app.modulos.rastreabilidade.modelos import Baixa, Componente, Etapa, Modelo, Passagem, Producao, Solicitacao
+from app.modulos.rastreabilidade.modelos import (
+    Baixa, Componente, Consumo, Etapa, Modelo, Passagem, Producao, Solicitacao,
+)
 
 MAX_DIAS = 366
 
@@ -449,17 +452,15 @@ def _quadro_hora_a_hora(
 
 def _conformidade_ppb(sessao: Session, f: Filtro) -> dict[str, Any]:
     inicio, fim = _janela(f)
-    consulta_baixas = select(Baixa.origem_fiscal, func.coalesce(func.sum(Baixa.quantidade), 0)).where(
-        Baixa.registrada_em >= inicio, Baixa.registrada_em < fim
-    )
-    if f.modelo_id:
-        consulta_baixas = (
-            consulta_baixas.join(Solicitacao, Solicitacao.id == Baixa.solicitacao_id)
-            .join(Producao, Producao.id == Solicitacao.producao_id)
-            .where(Producao.modelo_id == f.modelo_id)
-        )
-    consulta_baixas = consulta_baixas.group_by(Baixa.origem_fiscal)
-    por_origem = {orig: int(total) for orig, total in sessao.execute(consulta_baixas).all()}
+    por_origem: Counter = Counter()
+    for orig, total in sessao.execute(_saidas(Baixa.origem_fiscal, func.coalesce(func.sum(Baixa.quantidade), 0),
+                                              inicio=inicio, fim=fim, modelo_id=f.modelo_id)
+                                      .group_by(Baixa.origem_fiscal)).all():
+        por_origem[orig] += int(total)
+    for orig, total in sessao.execute(_consumos(Consumo.origem_fiscal, func.coalesce(func.sum(Consumo.quantidade), 0),
+                                                inicio=inicio, fim=fim, modelo_id=f.modelo_id)
+                                      .group_by(Consumo.origem_fiscal)).all():
+        por_origem[orig] += int(total)
 
     consulta_prods = select(Producao).where(Producao.iniciada_em >= inicio, Producao.iniciada_em < fim)
     if f.modelo_id:
@@ -654,10 +655,32 @@ def _manutencao(sessao: Session, f: Filtro, turnos: Turnos, lista_chamados: list
     }
 
 
+def _saidas(*colunas, inicio, fim, modelo_id=None):
+    """Entregas à linha no período (baixas de solicitações que não são reposição de estoque)."""
+    consulta = (select(*colunas).join(Solicitacao, Solicitacao.id == Baixa.solicitacao_id)
+                .where(Baixa.registrada_em >= inicio, Baixa.registrada_em < fim,
+                       Solicitacao.motivo_solicitacao != MotivoSolicitacao.REPOSICAO_ESTOQUE.value))
+    if modelo_id:
+        consulta = consulta.join(Producao, Producao.id == Solicitacao.producao_id).where(Producao.modelo_id == modelo_id)
+    return consulta
+
+
+def _consumos(*colunas, inicio, fim, modelo_id=None):
+    """Consumo da lista do modelo na Expedição, no período."""
+    consulta = select(*colunas).where(Consumo.registrado_em >= inicio, Consumo.registrado_em < fim)
+    if modelo_id:
+        consulta = consulta.join(Producao, Producao.id == Consumo.producao_id).where(Producao.modelo_id == modelo_id)
+    return consulta
+
+
 def materiais(sessao: Session, f: Filtro) -> dict[str, Any]:
-    """Estoque e pedidos em aberto agora; baixas no período. O modelo filtra pedidos e baixas (o estoque é um só)."""
+    """Estoque e pedidos à linha em aberto agora; saídas do estoque no período (entregas e consumo na Expedição).
+
+    O modelo filtra pedidos e saídas (o estoque é um só). Pedidos de reposição trazem material: não contam como falta.
+    """
     inicio, fim = _janela(f)
-    consulta = select(Solicitacao).where(Solicitacao.status.in_([s.value for s in SOLICITACAO_ABERTA]))
+    consulta = select(Solicitacao).where(Solicitacao.status.in_([s.value for s in SOLICITACAO_ABERTA]),
+                                         Solicitacao.motivo_solicitacao != MotivoSolicitacao.REPOSICAO_ESTOQUE.value)
     if f.modelo_id:
         consulta = consulta.join(Producao, Producao.id == Solicitacao.producao_id).where(Producao.modelo_id == f.modelo_id)
     abertas = list(sessao.scalars(consulta))
@@ -670,12 +693,13 @@ def materiais(sessao: Session, f: Filtro) -> dict[str, Any]:
     componentes = {c.id: c for c in sessao.scalars(select(Componente).where(Componente.ativo.is_(True)))}
     criticos = [c for c in componentes.values() if c.estoque <= ESTOQUE_CRITICO or c.estoque < falta[c.id]]
 
-    baixas = select(func.count(Baixa.id), func.coalesce(func.sum(Baixa.quantidade), 0)).where(
-        Baixa.registrada_em >= inicio, Baixa.registrada_em < fim)
-    if f.modelo_id:
-        baixas = (baixas.join(Solicitacao, Solicitacao.id == Baixa.solicitacao_id)
-                  .join(Producao, Producao.id == Solicitacao.producao_id).where(Producao.modelo_id == f.modelo_id))
-    qtd_baixas, unidades = sessao.execute(baixas).one()
+    qtd_entregas, unid_entregas = sessao.execute(_saidas(
+        func.count(Baixa.id), func.coalesce(func.sum(Baixa.quantidade), 0),
+        inicio=inicio, fim=fim, modelo_id=f.modelo_id)).one()
+    qtd_consumos, unid_consumos = sessao.execute(_consumos(
+        func.count(Consumo.id), func.coalesce(func.sum(Consumo.quantidade), 0),
+        inicio=inicio, fim=fim, modelo_id=f.modelo_id)).one()
+    qtd_baixas, unidades = qtd_entregas + qtd_consumos, int(unid_entregas) + int(unid_consumos)
 
     def componente(cid: int, ids: set[int]) -> dict[str, Any]:
         c = componentes.get(cid)

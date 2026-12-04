@@ -33,7 +33,7 @@ from app.modulos.qualidade.constantes import (
     StatusPlanoAcao,
 )
 from app.modulos.qualidade.modelos import Acao5W2H, Ocorrencia, PlanoAcao
-from app.modulos.rastreabilidade.constantes import SOLICITACAO_ABERTA, StatusOP
+from app.modulos.rastreabilidade.constantes import SOLICITACAO_ABERTA, MotivoSolicitacao, StatusOP
 from app.modulos.rastreabilidade.modelos import Componente, OrdemProducao, Solicitacao
 from app.modulos.usuarios.modelos import Usuario
 
@@ -81,7 +81,9 @@ def situacoes_abertas(sessao: Session) -> dict[str, Situacao]:
                 "/manutencao/fila", (P.SUPERVISOR, P.ADMINISTRADOR))
 
     falta: Counter = Counter()
-    for s in sessao.scalars(select(Solicitacao).where(Solicitacao.status.in_([s.value for s in SOLICITACAO_ABERTA]))):
+    # Pedidos de reposição trazem material (não são demanda): ficam fora da conta.
+    for s in sessao.scalars(select(Solicitacao).where(Solicitacao.status.in_([s.value for s in SOLICITACAO_ABERTA]),
+                                                       Solicitacao.motivo_solicitacao != MotivoSolicitacao.REPOSICAO_ESTOQUE.value)):
         falta[s.componente_id] += max(s.quantidade - s.quantidade_baixada, 0)
     if falta:
         for comp in sessao.scalars(select(Componente).where(Componente.id.in_(list(falta)), Componente.ativo.is_(True))):

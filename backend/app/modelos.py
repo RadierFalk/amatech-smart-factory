@@ -19,7 +19,8 @@ from app.modulos.manutencao.modelos import (
 )
 from app.modulos.qualidade.modelos import Acao5W2H, DecisaoMRB, Estacao, LaudoReparo, Ocorrencia, PlanoAcao, Produto, TipoDefeito
 from app.modulos.rastreabilidade.modelos import (
-    Baixa, Componente, Etapa, Modelo, ModeloComponente, NaoConformidade, OrdemProducao, Passagem, Producao, Solicitacao,
+    Baixa, Componente, Consumo, Etapa, Modelo, ModeloComponente, NaoConformidade, OrdemProducao, Passagem,
+    PedidoReposicao, Producao, Solicitacao,
 )
 from app.modulos.usuarios.modelos import Usuario
 
@@ -28,7 +29,7 @@ __all__ = [
     "HistoricoStatus", "Ocorrencia", "Peca", "PlanoItem", "PlanoPreventiva", "Produto",
     "TipoDefeito", "Usuario", "LaudoReparo", "DecisaoMRB", "PlanoAcao", "Acao5W2H",
     "Baixa", "Componente", "Etapa", "Modelo", "ModeloComponente", "NaoConformidade", "OrdemProducao", "Passagem", "Producao",
-    "Solicitacao",
+    "Solicitacao", "PedidoReposicao", "Consumo",
     "Limite", "Meta", "Perda", "TipoPerda", "Turno",
     "RegistroAuditoria", "Alerta", "AlertaLido",
 ]
