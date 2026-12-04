@@ -157,11 +157,11 @@ class Producao(Base):
     etapa_id: Mapped[int] = mapped_column(ForeignKey("ras.etapas.id"))
     responsavel_id: Mapped[int] = mapped_column(ForeignKey("usr.usuarios.id"))
     criado_por_id: Mapped[int] = mapped_column(ForeignKey("usr.usuarios.id"))
-    ordem_producao_id: Mapped[int | None] = mapped_column(ForeignKey("ras.ordens_producao.id"), nullable=True)
+    ordem_producao_id: Mapped[int | None] = mapped_column(ForeignKey("ras.ordens_producao.id", ondelete="SET NULL"), nullable=True)
     qtd_retrabalhos: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     aprovado_primeira_vez: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
     golden_sample: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
-    estacao_atual_id: Mapped[int | None] = mapped_column(ForeignKey("qld.estacoes.id"), nullable=True)
+    estacao_atual_id: Mapped[int | None] = mapped_column(ForeignKey("qld.estacoes.id", ondelete="SET NULL"), nullable=True)
     iniciada_em: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     atualizada_em: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
@@ -199,7 +199,6 @@ class NaoConformidade(Base):
     __tablename__ = "nao_conformidades"
     __table_args__ = (
         Index("ix_nao_conformidades_producao", "producao_id"),
-        # Reenvio de outro módulo (ex.: QLD-12 da Qualidade) não duplica a não conformidade.
         Index(
             "ux_nao_conformidades_externo",
             "origem_sistema",
