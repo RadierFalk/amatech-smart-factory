@@ -3,9 +3,11 @@ import { Component, computed, inject } from '@angular/core';
 
 import { Etiqueta } from '../../../shared/etiqueta';
 import { BarrasHorizontais, ColunasTempo, PontoGrafico } from '../../../shared/graficos';
-import { FUSO_FABRICA } from '../../manutencao/mnt.modelos';
+import { FUSO_FABRICA, duracao } from '../../manutencao/mnt.modelos';
 import {
   Contagem,
+  ROTULO_CAUSA_REPARO,
+  ROTULO_DECISAO_MRB,
   ROTULO_SEMAFORO,
   ROTULO_STATUS_OCORRENCIA,
   TOM_SEMAFORO,
@@ -16,7 +18,7 @@ import {
 } from '../dsh.modelos';
 import { EstadoPainel, Kpi } from './painel';
 
-/** Aba Qualidade: ocorrências da Qualidade no período; o índice de defeitos usa a produção da Rastreabilidade. */
+/** Aba Qualidade: ocorrências, bancada de reparo, MRB e 8D; o índice de defeitos usa a produção da Rastreabilidade. */
 @Component({
   selector: 'am-aba-qualidade',
   imports: [DatePipe, Kpi, Etiqueta, BarrasHorizontais, ColunasTempo],
@@ -31,13 +33,13 @@ import { EstadoPainel, Kpi } from './painel';
       <section class="kpis" aria-label="Indicadores da qualidade">
         <am-kpi rotulo="Ocorrências" [valor]="numero(q().ocorrencias)" legenda="no período" />
         <am-kpi rotulo="Índice de defeitos" [valor]="percentual(d.indice_defeitos.valor)"
-          [legenda]="numero(d.producao.reprovada) + ' reprovado(s)'"
+          [legenda]="numero(d.indice_defeitos.com_defeito) + ' notebook(s) com defeito'"
           [etiqueta]="d.indice_defeitos.semaforo ? rotulo[d.indice_defeitos.semaforo] : null"
           [tom]="d.indice_defeitos.semaforo ? tom[d.indice_defeitos.semaforo] : null" />
         <am-kpi rotulo="Abertas" [valor]="numero(q().abertas)" legenda="aguardando análise" />
         <am-kpi rotulo="Em análise" [valor]="numero(q().em_analise)" legenda="com responsável" />
         <am-kpi rotulo="Retrabalho" [valor]="percentual(d.indice_retrabalho.valor)"
-          [legenda]="numero(d.indice_retrabalho.retrabalho) + ' em reprocesso'"
+          [legenda]="numero(d.indice_retrabalho.retrabalho) + ' voltaram à linha após reprovação'"
           [etiqueta]="d.indice_retrabalho.semaforo ? rotulo[d.indice_retrabalho.semaforo] : null"
           [tom]="d.indice_retrabalho.semaforo ? tom[d.indice_retrabalho.semaforo] : null" />
         <am-kpi rotulo="Críticas" [valor]="numero(q().criticas)" legenda="gravidade crítica"
@@ -87,9 +89,65 @@ import { EstadoPainel, Kpi } from './painel';
           }
         </section>
       </div>
+
+      <section class="cartao">
+        <am-barras-horizontais titulo="Ocorrências por máquina" subtitulo="Máquina apontada em cada ocorrência no período"
+          [pontos]="contagem(q().por_maquina)" rotuloCategoria="Máquina" rotuloValor="Ocorrências" />
+      </section>
+
+      <div class="cabecalho-aba">
+        <h2 class="titulo-secao">Bancada de reparo, MRB e 8D</h2>
+        <p class="legenda">Laudos concluídos e retestes do período; o que está na bancada, no MRB e nos planos 8D é a situação de agora.</p>
+      </div>
+      <section class="kpis" aria-label="Indicadores da bancada de reparo">
+        <am-kpi rotulo="Reparos concluídos" [valor]="numero(b().reparos_concluidos)"
+          [legenda]="'tempo médio ' + duracao(b().tempo_medio_reparo_min)"
+          [etiqueta]="b().enviados_scrap ? b().enviados_scrap + ' pediram scrap' : null" [tom]="b().enviados_scrap ? 'atencao' : null" />
+        <am-kpi rotulo="Na bancada agora" [valor]="numero(b().na_bancada_agora)"
+          [legenda]="numero(b().aguardando_reteste_agora) + ' aguardando reteste'" />
+        <am-kpi rotulo="Reteste" [valor]="numero(b().reteste_aprovados) + ' / ' + numero(b().reteste_reprovados)"
+          legenda="aprovados / reprovados no período"
+          [tom]="b().reteste_reprovados ? 'atencao' : null" />
+        <am-kpi rotulo="Aguardando MRB" [valor]="numero(b().mrb_aguardando_agora)"
+          [legenda]="numero(totalMrb()) + ' decisão(ões) no período'" [tom]="b().mrb_aguardando_agora ? 'atencao' : null" />
+        <am-kpi rotulo="Planos 8D abertos" [valor]="numero(b().planos_8d_abertos)"
+          [legenda]="numero(b().planos_8d_aguardando_verificacao) + ' aguardando verificação de eficácia'" />
+        <am-kpi rotulo="Ações 5W2H" [valor]="numero(b().acoes_5w2h_pendentes)" legenda="pendentes nos planos abertos"
+          [etiqueta]="b().total_acoes_atrasadas ? b().total_acoes_atrasadas + ' atrasada(s)' : null"
+          [tom]="b().total_acoes_atrasadas ? 'critico' : null" />
+      </section>
+
+      <div class="duas">
+        <section class="cartao">
+          <am-barras-horizontais titulo="Causa do defeito (laudos)" subtitulo="Causa apontada pelo técnico nos reparos concluídos"
+            [pontos]="causas()" rotuloCategoria="Causa" rotuloValor="Reparos" />
+          @if (b().mrb_decisoes.length) {
+            <p class="legenda">Decisões do MRB no período: {{ decisoesMrb() }}</p>
+          }
+        </section>
+        <section class="cartao">
+          <div class="cab"><div><h2 class="titulo-secao">Ações 5W2H atrasadas</h2>
+            <p class="legenda">Ações não concluídas com prazo vencido (as 5 mais antigas)</p></div></div>
+          @if (b().acoes_5w2h_atrasadas.length) {
+            <ul class="lista-atrasos">
+              @for (a of b().acoes_5w2h_atrasadas; track a.plano_id + a.o_que) {
+                <li><span><strong>{{ a.o_que }}</strong><br />
+                  <span class="legenda">Plano 8D #{{ a.plano_id }} · {{ a.quem }} · prazo {{ a.quando | date: 'dd/MM' : fuso }}</span></span>
+                  <am-etiqueta [texto]="a.dias_atraso + ' dia(s)'" tom="critico" /></li>
+              }
+            </ul>
+          } @else {
+            <p class="legenda">Nenhuma ação atrasada.</p>
+          }
+        </section>
+      </div>
     }
   `,
   styleUrl: './abas.scss',
+  styles: `
+    .lista-atrasos { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-3); font-size: 13px;
+      li { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--space-2); } }
+  `,
 })
 export class AbaQualidade {
   protected readonly estado = inject(EstadoPainel);
@@ -101,7 +159,17 @@ export class AbaQualidade {
   protected readonly rotuloStatus = ROTULO_STATUS_OCORRENCIA;
   protected readonly tomStatus = TOM_STATUS_OCORRENCIA;
 
+  protected readonly duracao = duracao;
   protected readonly q = computed(() => this.estado.dados()!.qualidade);
+  protected readonly b = computed(() => this.estado.dados()!.bancada);
+
+  protected readonly causas = computed<PontoGrafico[]>(() =>
+    this.b().por_causa.map((c) => ({ rotulo: ROTULO_CAUSA_REPARO[c.rotulo] ?? c.rotulo, valor: c.quantidade })));
+
+  protected readonly totalMrb = computed(() => this.b().mrb_decisoes.reduce((s, d) => s + d.quantidade, 0));
+
+  protected readonly decisoesMrb = computed(() =>
+    this.b().mrb_decisoes.map((d) => `${ROTULO_DECISAO_MRB[d.rotulo] ?? d.rotulo}: ${d.quantidade}`).join(' · '));
 
   protected readonly porTipo = computed<PontoGrafico[]>(() => {
     const total = this.q().ocorrencias;

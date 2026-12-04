@@ -6,16 +6,20 @@ parada -> 94,7%, 4,2% e 215,7 un/h) é o mesmo dos testes do sistema antigo, ago
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
-from sqlalchemy import insert, select
+from sqlalchemy import func, insert, select
 
 from app.core import tempo
 from app.core.rbac import Perfil
 from app.modulos.dashboard.constantes import LIMITES_PADRAO, TIPOS_PERDA_PADRAO, TURNOS_PADRAO
 from app.modulos.dashboard.modelos import Limite, Meta, TipoPerda, Turno
-from app.modulos.manutencao.modelos import Chamado, Equipamento
-from app.modulos.qualidade.modelos import Estacao, Ocorrencia, Produto, TipoDefeito
+from app.modulos.manutencao.modelos import Chamado, ChecklistTPM, Equipamento, Peca, PlanoPreventiva
+from app.modulos.qualidade.modelos import (
+    Acao5W2H, DecisaoMRB, Estacao, LaudoReparo, Ocorrencia, PlanoAcao, Produto, TipoDefeito,
+)
 from app.modulos.rastreabilidade.constantes import ETAPAS_PADRAO
-from app.modulos.rastreabilidade.modelos import Baixa, Componente, Etapa, Modelo, Passagem, Producao, Solicitacao
+from app.modulos.rastreabilidade.modelos import (
+    Baixa, Componente, Etapa, Modelo, ModeloComponente, NaoConformidade, OrdemProducao, Passagem, Producao, Solicitacao,
+)
 
 DIA = date(2026, 8, 15)
 AGORA = datetime(2026, 8, 16, 15, 0, tzinfo=UTC)  # 11:00 de 16/08 em Manaus
@@ -63,12 +67,30 @@ def dsh(sessao, criar_usuario, monkeypatch):
             "maquina": maquina.id}
 
 
+def novos_notebooks(sessao, dsh, n: int, modelo=0) -> list[int]:
+    """n produções novas (já fora da linha: não entram em "em produção")."""
+    if not n:
+        return []
+    inicio = sessao.scalar(select(func.count()).select_from(Producao)) + 1
+    linhas = [{"numero_serie": f"AMT-T{i:06d}", "id_unica": f"PRD-T{i}", "modelo_id": dsh["modelo"][modelo],
+               "etapa_id": dsh["etapa"]["Expedição"], "responsavel_id": dsh["u"]["ope"].id,
+               "criado_por_id": dsh["u"]["ope"].id, "iniciada_em": manaus(DIA, 6), "atualizada_em": manaus(DIA, 6)}
+              for i in range(inicio, inicio + n)]
+    return list(sessao.scalars(insert(Producao).returning(Producao.id), linhas))
+
+
+def passar(sessao, dsh, producao_id: int, etapa: str, quando: datetime):
+    sessao.execute(insert(Passagem), [{"producao_id": producao_id, "etapa_id": dsh["etapa"][etapa],
+                                      "usuario_id": dsh["u"]["ope"].id, "registrada_em": quando, "origem": "MANUAL"}])
+
+
 def passagens(sessao, dsh, quando: datetime, *, aprovadas=0, reprovadas=0, modelo=0):
-    linhas = [{"producao_id": dsh["producao"][modelo], "etapa_id": dsh["etapa"][etapa], "usuario_id": dsh["u"]["ope"].id,
-               "registrada_em": quando, "origem": "MANUAL"}
-              for etapa, n in (("Aprovado", aprovadas), ("Reprovado", reprovadas)) for _ in range(n)]
-    if linhas:
-        sessao.execute(insert(Passagem), linhas)
+    """Notebooks novos, cada um com uma passagem por Aprovado ou Reprovado (as etapas do sistema antigo)."""
+    for etapa, n in (("Aprovado", aprovadas), ("Reprovado", reprovadas)):
+        linhas = [{"producao_id": pid, "etapa_id": dsh["etapa"][etapa], "usuario_id": dsh["u"]["ope"].id,
+                   "registrada_em": quando, "origem": "MANUAL"} for pid in novos_notebooks(sessao, dsh, n, modelo)]
+        if linhas:
+            sessao.execute(insert(Passagem), linhas)
     sessao.commit()
 
 
@@ -105,7 +127,7 @@ def test_caso_de_referencia_do_enunciado(cliente, token_de, dsh, sessao):
     p = painel(cliente, token_de("GES-0001"))
     assert p["producao"] == {"realizada": 1420, "aprovada": 1360, "reprovada": 60, "meta": 1500}
     assert p["atendimento_meta"] == {"valor": 94.7, "semaforo": "amarelo"}
-    assert p["indice_defeitos"] == {"valor": 4.2, "semaforo": "amarelo"}
+    assert p["indice_defeitos"] == {"valor": 4.2, "com_defeito": 60, "semaforo": "amarelo"}
     assert p["produtividade"] == {"valor": 215.7, "minutos_turno": 480, "minutos_produtivos": 395}
     assert p["tempo_parada"] == {"minutos": 85, "paradas": 1, "em_andamento": 0}
     assert p["graficos"]["producao_x_meta"] == [{"modelo": "AMT N14", "realizada": 1420, "meta": 1500}]
@@ -129,10 +151,52 @@ def test_sem_meta_nao_tem_semaforo(cliente, token_de, dsh, sessao):
     passagens(sessao, dsh, manaus(DIA, 10), aprovadas=10)
     p = painel(cliente, token_de("GES-0001"))
     assert p["atendimento_meta"] == {"valor": None, "semaforo": None}  # RN03: "sem meta", sem dividir por zero
-    assert p["indice_defeitos"] == {"valor": 0.0, "semaforo": "verde"}
+    assert p["indice_defeitos"] == {"valor": 0.0, "com_defeito": 0, "semaforo": "verde"}
 
 
-def test_retrabalho_e_defeitos_vem_da_qualidade(cliente, token_de, dsh, sessao):
+def test_cada_notebook_conta_uma_vez(cliente, token_de, dsh, sessao):
+    """O caso que contava em dobro: reprovado, reparado e aprovado no mesmo período é 1 produzido (com defeito)."""
+    reparado, direto, parado_no_oqc, sucata, reprocesso = novos_notebooks(sessao, dsh, 5)
+    passar(sessao, dsh, reparado, "Inspeção de Qualidade (OQC)", manaus(DIA, 8))
+    passar(sessao, dsh, reparado, "Reprovado (Triagem)", manaus(DIA, 8, 10))
+    passar(sessao, dsh, reparado, "Em Diagnóstico e Reparo", manaus(DIA, 8, 30))
+    passar(sessao, dsh, reparado, "Aguardando Reteste", manaus(DIA, 9))
+    passar(sessao, dsh, reparado, "Inspeção de Qualidade (OQC)", manaus(DIA, 9, 30))
+    passar(sessao, dsh, reparado, "Embalagem", manaus(DIA, 9, 40))
+    passar(sessao, dsh, reparado, "Expedição", manaus(DIA, 10))
+    passar(sessao, dsh, direto, "Inspeção de Qualidade (OQC)", manaus(DIA, 8))
+    passar(sessao, dsh, direto, "Embalagem", manaus(DIA, 8, 20))
+    passar(sessao, dsh, parado_no_oqc, "Inspeção de Qualidade (OQC)", manaus(DIA, 11))  # ainda não inspecionado
+    passar(sessao, dsh, sucata, "Reprovado (Triagem)", manaus(DIA, 9))
+    passar(sessao, dsh, sucata, "Quarentena MRB", manaus(DIA, 10))
+    passar(sessao, dsh, sucata, "Scrap", manaus(DIA, 11))
+    passar(sessao, dsh, reprocesso, "Reprovado (Triagem)", manaus(DIA, 12))  # reprovado e devolvido à montagem
+    passar(sessao, dsh, reprocesso, "Montagem Final", manaus(DIA, 12))
+    sessao.commit()
+
+    p = painel(cliente, token_de("GES-0001"))
+    assert p["producao"] == {"realizada": 4, "aprovada": 2, "reprovada": 2, "meta": 0}
+    assert p["indice_defeitos"]["valor"] == 75.0 and p["indice_defeitos"]["com_defeito"] == 3
+    assert p["indice_retrabalho"]["retrabalho"] == 2 and p["indice_retrabalho"]["valor"] == 50.0  # reparado e reprocesso
+    qp = p["qualidade_pim"]
+    assert (qp["unidades_avaliadas"], qp["fpy_aprovadas"], qp["fpy_pct"], qp["scrap"]) == (4, 1, 25.0, 1)
+    assert qp["retrabalho_pct"] == p["indice_retrabalho"]["valor"]
+    assert p["oee"]["qualidade_pct"] == qp["fpy_pct"]
+    assert sum(h["realizada"] for h in p["quadro_hora_a_hora"]) == 4
+
+
+def test_reprovado_antes_do_periodo_e_aprovado_nele(cliente, token_de, dsh, sessao):
+    (pid,) = novos_notebooks(sessao, dsh, 1)
+    passar(sessao, dsh, pid, "Reprovado (Triagem)", manaus(DIA - timedelta(days=1), 20))
+    passar(sessao, dsh, pid, "Inspeção de Qualidade (OQC)", manaus(DIA, 7))
+    passar(sessao, dsh, pid, "Embalagem", manaus(DIA, 8))
+    sessao.commit()
+    p = painel(cliente, token_de("GES-0001"))
+    assert p["producao"]["aprovada"] == 1 and p["indice_defeitos"]["com_defeito"] == 0  # o defeito é do dia anterior
+    assert p["indice_retrabalho"]["retrabalho"] == 1 and p["qualidade_pim"]["fpy_aprovadas"] == 0
+
+
+def test_defeitos_por_estacao_vem_da_qualidade(cliente, token_de, dsh, sessao):
     passagens(sessao, dsh, manaus(DIA, 10), aprovadas=18, reprovadas=2)
     produto = Produto(numero_serie="AMT-000001", modelo="AMT N14")
     sessao.add(produto)
@@ -147,10 +211,11 @@ def test_retrabalho_e_defeitos_vem_da_qualidade(cliente, token_de, dsh, sessao):
     sessao.commit()
 
     p = painel(cliente, token_de("GES-0001"))
-    assert p["indice_retrabalho"] == {"valor": 10.0, "retrabalho": 2, "semaforo": "vermelho"}  # 2 de 20; oculta não conta
-    assert p["graficos"]["defeitos_por_estacao"] == [{"rotulo": "Teste Funcional", "quantidade": 2},
+    assert p["graficos"]["defeitos_por_estacao"] == [{"rotulo": "Teste Funcional", "quantidade": 2},  # oculta não conta
                                                      {"rotulo": "Montagem Final", "quantidade": 1}]
-    assert painel(cliente, token_de("GES-0001"), modelo_id=dsh["modelo"][1])["indice_retrabalho"]["retrabalho"] == 0
+    # O retrabalho é o da RAS (ninguém voltou à linha), não a situação das ocorrências.
+    assert p["indice_retrabalho"] == {"valor": 0.0, "retrabalho": 0, "semaforo": "verde"}
+    assert painel(cliente, token_de("GES-0001"), modelo_id=dsh["modelo"][1])["graficos"]["defeitos_por_estacao"] == []
 
 
 def test_paradas_cancelada_e_em_andamento(cliente, token_de, dsh, sessao):
@@ -300,8 +365,11 @@ def test_aba_producao_lead_time_e_etapas(cliente, token_de, dsh, sessao):
     assert p["em_producao"]["total"] == 1
     assert {e["rotulo"]: e["quantidade"] for e in p["em_producao"]["por_etapa"]}["Teste Funcional (FCT)"] == 1
     assert "Expedição" not in [e["rotulo"] for e in p["em_producao"]["por_etapa"]]
+    # 10 dos lançamentos + o N14 que chegou na Expedição (passou do OQC: aprovado).
     assert [(l["turno_id"], l["modelo"], l["realizada"], l["meta"]) for l in p["producao_por_turno"]] == [
-        (dsh["turno"][0], "AMT N14", 10, 20)]
+        (dsh["turno"][0], "AMT N14", 11, 20)]
+    ppb = p["conformidade_ppb"]
+    assert (ppb["unidades_expedidas"], ppb["unidades_conformes_ltai"], ppb["rastreabilidade_completa_pct"]) == (1, 0, 0.0)
     filtrado = painel(cliente, token_de("GES-0001"), modelo_id=dsh["modelo"][1])
     assert filtrado["lead_time"]["minutos"] is None and filtrado["em_producao"]["total"] == 1
 
@@ -372,3 +440,161 @@ def test_aba_materiais(cliente, token_de, dsh, sessao):
         ("BAT-45WH", 18, True), ("LCD-156-FHD", 6, False)]
     outro = painel(cliente, token_de("GES-0001"), modelo_id=dsh["modelo"][1])["materiais"]
     assert (outro["pendentes"], outro["baixas"], outro["pendencias_por_componente"]) == (0, 0, [])
+
+
+# ---------------------------------------------------------------- meta das OPs (sem cadastro duplicado)
+
+
+def op(sessao, dsh, quantidade, *, dia=DIA, turno=0, modelo=0, status="EM_PRODUCAO", codigo=None) -> OrdemProducao:
+    o = OrdemProducao(codigo_op=codigo or f"OP-T-{quantidade}-{turno}-{modelo}-{status}", modelo_id=dsh["modelo"][modelo],
+                      quantidade_meta=quantidade, status_op=status, data_planejada=dia,
+                      turno_id=dsh["turno"][turno] if turno is not None else None, criado_em=AGORA, atualizado_em=AGORA)
+    sessao.add(o)
+    sessao.commit()
+    return o
+
+
+def test_meta_vem_da_op_e_a_manual_completa(cliente, token_de, dsh, sessao):
+    meta(sessao, dsh, 1500)                              # manual do 1º turno, N14: a OP planejada substitui
+    meta(sessao, dsh, 300, turno=1)                      # manual do 2º turno: não tem OP, vale
+    op(sessao, dsh, 800, codigo="OP-A")
+    op(sessao, dsh, 400, codigo="OP-B")                  # duas OPs no mesmo dia, turno e modelo: somam
+    op(sessao, dsh, 999, status="CANCELADA", codigo="OP-C")
+    op(sessao, dsh, 50, turno=None, codigo="OP-D")       # sem turno: não vira meta
+    passagens(sessao, dsh, manaus(DIA, 10), aprovadas=600)
+
+    p = painel(cliente, token_de("GES-0001"))
+    assert p["producao"]["meta"] == 1500                 # 800 + 400 (OPs) + 300 (manual do 2º turno)
+    assert [(l["turno"], l["meta"], l["meta_origem"]) for l in p["producao_por_turno"]] == [
+        ("2º turno", 300, "manual"), ("1º turno", 1200, "OP")]
+    assert p["producao_por_turno"][1]["atendimento_meta"] == 50.0
+
+
+def test_op_com_turno_exige_data_e_turno_existente(cliente, token_de, dsh, sessao):
+    comp = Componente(sku="SSD-256", nome="SSD 256 GB", estoque=100)
+    sessao.add(comp)
+    sessao.commit()
+    sessao.add(ModeloComponente(modelo_id=dsh["modelo"][0], componente_id=comp.id, quantidade=1))
+    sessao.commit()
+    h = token_de("ADM-0001")
+    opcoes = cliente.get("/api/ras/opcoes", headers=h).json()
+    assert [t["nome"] for t in opcoes["turnos"]] == ["1º turno", "2º turno"]
+    base = {"modelo_id": dsh["modelo"][0], "quantidade_meta": 2}
+    sem_data = cliente.post("/api/ras/ordens", headers=h, json={**base, "turno_id": dsh["turno"][0]})
+    assert sem_data.status_code == 422 and "data planejada" in sem_data.text
+    assert cliente.post("/api/ras/ordens", headers=h,
+                        json={**base, "turno_id": 9999, "data_planejada": "2026-08-15"}).status_code == 422
+    ok = cliente.post("/api/ras/ordens", headers=h, json={**base, "turno_id": dsh["turno"][0], "data_planejada": "2026-08-15"})
+    assert ok.status_code == 201, ok.text
+    assert painel(cliente, h)["producao"]["meta"] == 2
+
+
+# ---------------------------------------------------------------- dados das outras áreas
+
+
+def test_ordens_e_motivos_de_reprovacao(cliente, token_de, dsh, sessao):
+    o = op(sessao, dsh, 4, codigo="OP-ANDAMENTO")
+    unidades = novos_notebooks(sessao, dsh, 4)
+    for pid, etapa in zip(unidades, ["Embalagem", "Expedição", "Burn-in", "Em Diagnóstico e Reparo"]):
+        u = sessao.get(Producao, pid)
+        u.ordem_producao_id, u.etapa_id = o.id, dsh["etapa"][etapa]
+    for motivo in ("Tela sem imagem", "Tela sem imagem", "Teclado falhando"):
+        sessao.add(NaoConformidade(producao_id=unidades[3], usuario_id=dsh["u"]["ope"].id, descricao_falha="x",
+                                   motivo_reprovacao=motivo, registrada_em=manaus(DIA, 10)))
+    sessao.commit()
+
+    p = painel(cliente, token_de("GES-0001"))
+    (linha,) = p["ordens"]["lista"]
+    assert (linha["codigo"], linha["aprovadas"], linha["em_linha"], linha["reparo"], linha["progresso"]) == (
+        "OP-ANDAMENTO", 2, 1, 1, 50.0)
+    assert p["ordens"]["abertas"] == 1 and p["ordens"]["por_status"]["EM_PRODUCAO"] == 1
+    assert p["reprovacoes_por_motivo"] == [{"rotulo": "Tela sem imagem", "quantidade": 2},
+                                           {"rotulo": "Teclado falhando", "quantidade": 1}]
+    assert painel(cliente, token_de("GES-0001"), modelo_id=dsh["modelo"][1])["reprovacoes_por_motivo"] == []
+
+
+def test_bancada_mrb_e_8d(cliente, token_de, dsh, sessao):
+    produto = Produto(numero_serie="AMT-000001", modelo="AMT N14")
+    sessao.add(produto)
+    sessao.commit()
+    tipo = sessao.scalar(select(TipoDefeito))
+    ocs = []
+    for _ in range(3):
+        oc = Ocorrencia(ocorrida_em=manaus(DIA, 8), classificacao="CRITICO", situacao_produto="REPROVADO", status="ABERTA",
+                        observacao="x", acao_realizada="y", oculta=False, produto_id=produto.id,
+                        estacao_id=dsh["estacao"][0], tipo_defeito_id=tipo.id, equipamento_id=dsh["maquina"],
+                        responsavel_id=dsh["u"]["ges"].id)
+        sessao.add(oc)
+        ocs.append(oc)
+    sessao.commit()
+    pid = dsh["producao"][0]
+    tec = dsh["u"]["tec"].id
+    sessao.add_all([
+        LaudoReparo(ocorrencia_id=ocs[0].id, producao_id=pid, tecnico_reparo_id=tec, iniciado_em=manaus(DIA, 9),
+                    concluido_em=manaus(DIA, 9, 40), causa_defeito="COMPONENTE_DEFEITUOSO", parecer_reparo="ENVIAR_RETESTE",
+                    diagnostico_defeito="d", acao_reparo="a", retestado_em=manaus(DIA, 10), resultado_reteste="APROVADO"),
+        LaudoReparo(ocorrencia_id=ocs[1].id, producao_id=pid, tecnico_reparo_id=tec, iniciado_em=manaus(DIA, 11),
+                    concluido_em=manaus(DIA, 11, 20), causa_defeito="PROCESSO_MONTAGEM", parecer_reparo="ENVIAR_RETESTE",
+                    diagnostico_defeito="d", acao_reparo="a"),
+        LaudoReparo(ocorrencia_id=ocs[2].id, producao_id=pid, tecnico_reparo_id=tec, iniciado_em=manaus(DIA, 12),
+                    diagnostico_defeito="", acao_reparo=""),
+        DecisaoMRB(ocorrencia_id=ocs[0].id, producao_id=pid, engenheiro_id=dsh["u"]["adm"].id, decisao="APROVAR_SCRAP",
+                   justificativa_tecnica="j", componentes_aproveitados_json="[]", decidido_em=manaus(DIA, 13)),
+    ])
+    plano = PlanoAcao(ocorrencia_id=ocs[0].id, engenheiro_id=dsh["u"]["adm"].id, acao_contencao_d3="c",
+                      causa_raiz_6m="MATERIAL", cinco_porques="p", status="EM_ANDAMENTO", criado_em=manaus(DIA, 8))
+    sessao.add(plano)
+    sessao.commit()
+    sessao.add_all([
+        Acao5W2H(plano_id=plano.id, o_que="Trocar fornecedor do LCD", por_que="p", onde="o", como="c",
+                 quem_id=dsh["u"]["ges"].id, quando=manaus(DIA, 10), status="PENDENTE"),
+        Acao5W2H(plano_id=plano.id, o_que="Treinar montadores", por_que="p", onde="o", como="c",
+                 quem_id=dsh["u"]["ges"].id, quando=AGORA + timedelta(days=3), status="EM_EXECUCAO"),
+    ])
+    sessao.commit()
+
+    b = painel(cliente, token_de("GES-0001"))["bancada"]
+    assert (b["reparos_concluidos"], b["tempo_medio_reparo_min"], b["reteste_aprovados"]) == (2, 30, 1)
+    assert (b["na_bancada_agora"], b["aguardando_reteste_agora"]) == (1, 1)
+    assert b["mrb_decisoes"] == [{"rotulo": "APROVAR_SCRAP", "quantidade": 1}]
+    assert (b["planos_8d_abertos"], b["acoes_5w2h_pendentes"], b["total_acoes_atrasadas"]) == (1, 2, 1)
+    assert b["acoes_5w2h_atrasadas"][0]["o_que"] == "Trocar fornecedor do LCD"
+    assert b["acoes_5w2h_atrasadas"][0]["dias_atraso"] == 1
+    q = painel(cliente, token_de("GES-0001"))["qualidade"]
+    assert q["por_maquina"] == [{"rotulo": "TEST-02 · Testador 02", "quantidade": 3}]
+
+
+def test_preventivas_mro_tpm_e_reposicao(cliente, token_de, dsh, sessao):
+    sessao.add_all([
+        PlanoPreventiva(equipamento_id=dsh["maquina"], nome="Limpeza das sondas", periodicidade_dias=7,
+                        proxima_execucao_em=AGORA - timedelta(days=2), criado_por_id=dsh["u"]["tec"].id),
+        PlanoPreventiva(equipamento_id=dsh["maquina"], nome="Calibração", periodicidade_dias=30,
+                        proxima_execucao_em=AGORA + timedelta(days=3), criado_por_id=dsh["u"]["tec"].id),
+        Peca(codigo_peca="SONDA-ICT", nome="Sonda do ICT", estoque_atual=1, estoque_minimo=5),
+        Peca(codigo_peca="FUSIVEL", nome="Fusível", estoque_atual=10, estoque_minimo=5),
+        ChecklistTPM(estacao_id=dsh["estacao"][0], equipamento_id=dsh["maquina"], operador_id=dsh["u"]["ope"].id,
+                     pulseira_esd_ok=False, aterramento_bancada_ok=True, organizacao_5s_ok=True,
+                     instrumentos_calibrados_ok=True, status="ANOMALIA_DETECTADA", observacao="Pulseira aberta",
+                     registrado_em=manaus(DIA, 6, 10)),
+        ChecklistTPM(estacao_id=dsh["estacao"][1], operador_id=dsh["u"]["ope"].id, pulseira_esd_ok=True,
+                     aterramento_bancada_ok=True, organizacao_5s_ok=True, instrumentos_calibrados_ok=True,
+                     status="APROVADO", registrado_em=manaus(DIA, 14, 10)),
+    ])
+    comp = Componente(sku="LCD-156", nome="Tela 15,6", estoque=3)
+    sessao.add(comp)
+    sessao.commit()
+    sessao.add(Solicitacao(componente_id=comp.id, quantidade=40, status="PENDENTE", motivo_solicitacao="REPOSICAO_ESTOQUE",
+                           criado_por_id=dsh["u"]["alm"].id, criada_em=AGORA))
+    sessao.commit()
+
+    p = painel(cliente, token_de("GES-0001"))
+    mp = p["manutencao_planejada"]
+    assert mp["preventivas_ativas"] == 2 and mp["preventivas_proximos_7_dias"] == 1
+    assert [(v["plano"], v["maquina"], v["dias_atraso"]) for v in mp["preventivas_vencidas"]] == [
+        ("Limpeza das sondas", "TEST-02", 2)]
+    assert [(x["codigo"], x["estoque"], x["minimo"]) for x in mp["pecas_abaixo_minimo"]] == [("SONDA-ICT", 1.0, 5.0)]
+    assert (mp["tpm_checklists"], mp["tpm_anomalias"]) == (2, 1)
+    assert mp["tpm_anomalias_recentes"][0]["estacao"] == "Teste Funcional"
+    assert painel(cliente, token_de("GES-0001"), turno_id=dsh["turno"][1])["manutencao_planejada"]["tpm_checklists"] == 1
+    assert p["reposicao"] == {"itens_abertos": 1, "pedidos_abertos": 1, "unidades_pendentes": 40}
+    assert p["materiais"]["pendentes"] == 0  # reposição não é falta de material na linha

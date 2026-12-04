@@ -26,6 +26,8 @@ import { EstadoPainel, Kpi } from './painel';
           [etiqueta]="insuficientes() ? insuficientes() + ' insuficiente(s)' : null" [tom]="insuficientes() ? 'critico' : null" />
         <am-kpi rotulo="Saídas de material" [valor]="numero(mt().baixas)" [legenda]="numero(mt().unidades_baixadas) + ' unidades no período'" />
         <am-kpi rotulo="Perdas" [valor]="numero(d.perdas.total) + ' un.'" legenda="lançadas no período" />
+        <am-kpi rotulo="Reposição de estoque" [valor]="numero(d.reposicao.pedidos_abertos)"
+          [legenda]="'pedido(s) em aberto · ' + numero(d.reposicao.unidades_pendentes) + ' un. a receber'" />
       </section>
 
       <section class="cartao">

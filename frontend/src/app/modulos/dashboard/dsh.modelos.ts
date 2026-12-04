@@ -1,5 +1,6 @@
 /** Contratos de /api/dsh (espelham backend/app/modulos/dashboard/esquemas.py e calculo.py) e rótulos de tela. */
 import { Tom } from '../../shared/etiqueta';
+import type { StatusOP } from '../rastreabilidade/ras.modelos';
 
 export type Semaforo = 'verde' | 'amarelo' | 'vermelho';
 export type IndicadorSemaforo = 'atendimento_meta' | 'indice_defeitos' | 'indice_retrabalho';
@@ -59,9 +60,11 @@ export interface ParadaAgora {
 
 export interface Painel {
   periodo: { de: string; ate: string };
+  /** Cada notebook conta uma vez: aprovada = passou do OQC; reprovada = foi para Reprovado e não foi aprovada no período. */
   producao: { realizada: number; aprovada: number; reprovada: number; meta: number };
   atendimento_meta: ValorSemaforo;
-  indice_defeitos: ValorSemaforo;
+  /** com_defeito: notebooks que foram para Reprovado no período (inclui os já reparados e aprovados). */
+  indice_defeitos: ValorSemaforo & { com_defeito: number };
   indice_retrabalho: ValorSemaforo & { retrabalho: number };
   produtividade: { valor: number | null; minutos_turno: number; minutos_produtivos: number };
   tempo_parada: { minutos: number; paradas: number; em_andamento: number };
@@ -70,7 +73,6 @@ export interface Painel {
     producao_x_meta: { modelo: string; realizada: number; meta: number }[];
     producao_por_dia: { data: string; realizada: number; meta: number }[];
     defeitos_por_estacao: Contagem[];
-    retrabalho_por_estacao: Contagem[];
     parada_por_turno: { rotulo: string; minutos: number }[];
   };
   paradas_em_andamento: ParadaAgora[];
@@ -115,10 +117,10 @@ export interface Painel {
     nacional: number;
     importado: number;
     total_baixas: number;
-    unidades_ns_ativo: number;
+    /** Expedidos no período com toda a lista do modelo consumida com origem fiscal. */
     unidades_conformes_ltai: number;
     unidades_expedidas: number;
-    rastreabilidade_completa_pct: number;
+    rastreabilidade_completa_pct: number | null;
   };
   detalhamento_paradas?: {
     reparo_tecnico_minutos: number;
@@ -128,7 +130,69 @@ export interface Painel {
     corretivas_total: number;
     aguardando_liberacao_agora: number;
   };
+  ordens: Ordens;
+  reprovacoes_por_motivo: Contagem[];
+  bancada: Bancada;
+  manutencao_planejada: ManutencaoPlanejada;
+  reposicao: { itens_abertos: number; pedidos_abertos: number; unidades_pendentes: number };
 }
+
+/** OPs em aberto agora e as planejadas para o período (PCP). */
+export interface Ordens {
+  abertas: number;
+  /** Só as situações em aberto (sem CONCLUIDA e CANCELADA). */
+  por_status: Record<Exclude<StatusOP, 'CONCLUIDA' | 'CANCELADA'>, number>;
+  lista: {
+    id: number; codigo: string; modelo: string; status: StatusOP; meta: number; data_planejada: string | null;
+    turno: string | null; aprovadas: number; em_linha: number; reparo: number; scrap: number; progresso: number | null;
+  }[];
+}
+
+/** Bancada de reparo, MRB e planos 8D/5W2H. */
+export interface Bancada {
+  reparos_concluidos: number;
+  tempo_medio_reparo_min: number | null;
+  por_causa: Contagem[];
+  enviados_scrap: number;
+  reteste_aprovados: number;
+  reteste_reprovados: number;
+  na_bancada_agora: number;
+  aguardando_reteste_agora: number;
+  mrb_decisoes: Contagem[];
+  mrb_aguardando_agora: number;
+  planos_8d_abertos: number;
+  planos_8d_aguardando_verificacao: number;
+  acoes_5w2h_pendentes: number;
+  total_acoes_atrasadas: number;
+  acoes_5w2h_atrasadas: { plano_id: number; o_que: string; quem: string; quando: string; dias_atraso: number }[];
+}
+
+/** Preventivas, peças de manutenção (MRO) e checklists TPM. */
+export interface ManutencaoPlanejada {
+  preventivas_ativas: number;
+  preventivas_vencidas: { plano: string; maquina: string; nome: string; venceu_em: string; dias_atraso: number }[];
+  preventivas_proximos_7_dias: number;
+  pecas_abaixo_minimo: { codigo: string; nome: string; estoque: number; minimo: number; unidade: string }[];
+  tpm_checklists: number;
+  tpm_anomalias: number;
+  tpm_anomalias_recentes: {
+    quando: string; estacao: string; maquina: string | null; observacao: string | null; chamado_id: number | null;
+  }[];
+}
+
+export const ROTULO_CAUSA_REPARO: Record<string, string> = {
+  PROCESSO_MONTAGEM: 'Processo de montagem',
+  COMPONENTE_DEFEITUOSO: 'Componente defeituoso',
+  FALHA_MAQUINA: 'Falha de máquina',
+  DANO_IRRECUPERAVEL: 'Dano irrecuperável',
+  NAO_INFORMADA: 'Não informada',
+};
+
+export const ROTULO_DECISAO_MRB: Record<string, string> = {
+  APROVAR_SCRAP: 'Scrap aprovado',
+  RETORNAR_REPARO: 'Voltou ao reparo',
+  APROVAR_CONCESSAO: 'Concessão aprovada',
+};
 
 export interface Qualidade {
   ocorrencias: number;
@@ -138,6 +202,8 @@ export interface Qualidade {
   criticas: number;
   criticas_pendentes: number;
   por_tipo: Contagem[];
+  /** Máquina apontada nas ocorrências (código · nome). */
+  por_maquina: Contagem[];
   por_dia: { data: string; quantidade: number }[];
   criticas_recentes: {
     id: number; ocorrida_em: string; defeito: string; numero_serie: string; modelo: string; estacao: string;
@@ -215,6 +281,8 @@ export interface LinhaHistorico {
   aprovada: number;
   reprovada: number;
   meta: number;
+  /** De onde veio a meta: "OP" (planejada no PCP) ou "manual" (lançada no Dashboard). */
+  meta_origem?: 'OP' | 'manual' | null;
   atendimento_meta: number | null;
 }
 

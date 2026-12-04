@@ -37,7 +37,9 @@ export function lerArquivo(arquivo: File): Promise<string> {
           <label class="campo"><span>Modelo</span><select formControlName="modelo_id"><option [ngValue]="0" disabled>Selecione…</option>
             @for (m of opcoes()?.modelos ?? []; track m.id) { <option [ngValue]="m.id">{{ m.nome }}</option> }</select></label>
           <label class="campo"><span>Quantidade</span><input type="number" min="1" formControlName="quantidade" /></label>
-          <p class="legenda largura-total">Gravar de novo o mesmo dia, turno e modelo substitui a meta anterior.</p>
+          <p class="legenda largura-total">Gravar de novo o mesmo dia, turno e modelo substitui a meta anterior. Quando o PCP
+            planeja uma OP com data e turno, a quantidade da OP é a meta desse dia, turno e modelo e a meta lançada aqui
+            deixa de contar: use esta tela para o que não tem OP.</p>
           <div class="largura-total"><button type="submit" class="btn primario" [disabled]="ocupado()">Gravar meta</button></div>
         </form>
 

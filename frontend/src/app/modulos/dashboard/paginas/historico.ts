@@ -48,7 +48,7 @@ function baixar(nome: string, conteudo: string): void {
             <tbody>@for (l of producao(); track $index) {
               <tr><td class="nowrap">{{ l.data | date: 'dd/MM/yyyy' : 'UTC' }}</td><td>{{ l.turno }}</td><td>{{ l.modelo }}</td>
                 <td class="num">{{ numero(l.realizada) }}</td><td class="num">{{ numero(l.aprovada) }}</td><td class="num">{{ numero(l.reprovada) }}</td>
-                <td class="num">{{ l.meta ? numero(l.meta) : '—' }}</td><td class="num">{{ percentual(l.atendimento_meta) }}</td></tr>
+                <td class="num">{{ l.meta ? numero(l.meta) : '—' }}@if (l.meta_origem === 'OP') { <span class="legenda"> (OP)</span> }</td><td class="num">{{ percentual(l.atendimento_meta) }}</td></tr>
             }</tbody>
           </table></div>
         } @else { <p class="legenda">Sem produção nem meta no período.</p> }
@@ -101,8 +101,8 @@ export class HistoricoDsh {
 
   protected exportarProducao(): void {
     baixar(`producao-${this.filtro?.de}-a-${this.filtro?.ate}.csv`, csv(
-      ['Dia', 'Turno', 'Modelo', 'Realizada', 'Aprovada', 'Reprovada', 'Meta', 'Atendimento (%)'],
-      this.producao().map((l) => [l.data, l.turno, l.modelo, l.realizada, l.aprovada, l.reprovada, l.meta || null,
+      ['Dia', 'Turno', 'Modelo', 'Realizada', 'Aprovada', 'Reprovada', 'Meta', 'Origem da meta', 'Atendimento (%)'],
+      this.producao().map((l) => [l.data, l.turno, l.modelo, l.realizada, l.aprovada, l.reprovada, l.meta || null, l.meta_origem ?? null,
         l.atendimento_meta === null ? null : String(l.atendimento_meta).replace('.', ',')]),
     ));
   }

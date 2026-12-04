@@ -3,14 +3,17 @@
 Fórmulas (relatório da OA2, seção 2.4), as mesmas do sistema antigo:
   Atendimento da meta  = produção realizada ÷ meta × 100                       (%)
   Produtividade        = produção realizada ÷ (duração dos turnos − paradas)  (un/h)
-  Índice de defeitos   = reprovados ÷ produção realizada × 100                 (%)
+  Índice de defeitos   = notebooks com defeito ÷ produção realizada × 100     (%)
   Índice de retrabalho = notebooks em reprocesso ÷ produção realizada × 100    (%)
   Tempo de parada      = soma das durações das paradas                         (min)
   Perdas               = soma das quantidades perdidas, por tipo               (un)
 
 De onde vem cada dado (antes eram cópias sincronizadas por HTTP):
-  - Produção: passagens da RAS pelas etapas Aprovado (aprovada) e Reprovado (reprovada); realizada = soma das duas.
-  - Retrabalho e defeitos por estação: ocorrências visíveis da QLD (retrabalho = situação Em reprocesso).
+  - Produção, defeitos e retrabalho: passagens da RAS, cada notebook contado uma vez no período (ver
+    eventos_producao). Aprovada = passou do OQC; reprovada = foi para Reprovado e não foi aprovada no período;
+    realizada = aprovada + reprovada; defeitos = notebooks que foram para Reprovado; retrabalho = notebooks que
+    voltaram ao fluxo depois de reprovados. Os mesmos números alimentam o OEE e o FPY.
+  - Defeitos por estação e por tipo: ocorrências visíveis da QLD (onde e o que foi encontrado).
   - Paradas: chamados da MNT não cancelados, da abertura ao fim (ou até agora, se ativos); preventiva programada
     que ainda não parou a máquina não conta.
   - Metas e perdas: tabelas do próprio Dashboard.
@@ -22,8 +25,8 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, exists, func, or_, select
+from sqlalchemy.orm import Session, aliased
 
 from app.core import tempo
 from app.core.erros import ErroNegocio
@@ -35,16 +38,18 @@ from app.modulos.dashboard.constantes import (
     Sentido,
 )
 from app.modulos.dashboard.modelos import Limite, Meta, Perda, Turno
-from app.modulos.manutencao.constantes import STATUS_ATIVOS, StatusChamado, StatusEquipamento
+from app.modulos.manutencao.constantes import STATUS_ATIVOS, StatusChamado, StatusEquipamento, StatusTPM
 from app.modulos.manutencao.indicadores import SEM_LAUDO, downtime_efetivo, resumo
-from app.modulos.manutencao.modelos import Chamado, Equipamento
+from app.modulos.manutencao.modelos import Chamado, ChecklistTPM, Equipamento, Peca, PlanoPreventiva
 from app.modulos.qualidade.constantes import (
     Classificacao,
-    DisposicaoOcorrencia,
-    SituacaoProduto,
+    ParecerReparo,
+    ResultadoReteste,
+    StatusAcao5W2H,
     StatusOcorrencia,
+    StatusPlanoAcao,
 )
-from app.modulos.qualidade.modelos import Ocorrencia
+from app.modulos.qualidade.modelos import DecisaoMRB, Estacao, LaudoReparo, Ocorrencia, PlanoAcao
 from app.modulos.rastreabilidade.constantes import (
     ESTOQUE_CRITICO,
     ETAPA_APROVADO as ETAPA_APROVADO_RAS,
@@ -59,14 +64,16 @@ from app.modulos.rastreabilidade.constantes import (
     SOLICITACAO_ABERTA,
     MotivoSolicitacao,
     OrigemFiscal,
+    StatusOP,
     StatusSolicitacao,
 )
-
-_ETAPAS_APROVADO = (ETAPA_APROVADO, ETAPA_APROVADO_RAS)
-_ETAPAS_REPROVADO = (ETAPA_REPROVADO, ETAPA_REPROVADO_RAS)
 from app.modulos.rastreabilidade.modelos import (
-    Baixa, Componente, Consumo, Etapa, Modelo, Passagem, Producao, Solicitacao,
+    Baixa, Componente, Consumo, Etapa, Modelo, ModeloComponente, NaoConformidade, OrdemProducao, Passagem, Producao,
+    Solicitacao,
 )
+
+# "Aprovado" e "Reprovado" são as etapas do sistema antigo (dados migrados); as atuais vêm da RAS.
+_ETAPAS_REPROVADO = (ETAPA_REPROVADO, ETAPA_REPROVADO_RAS)
 
 MAX_DIAS = 366
 
@@ -129,32 +136,160 @@ def semaforo(limites: dict[str, Limite], indicador: Indicador, valor: float | No
 # ---------------------------------------------------------------- fontes
 
 
-def producao(sessao: Session, f: Filtro, turnos: Turnos) -> dict[tuple[date, int, int], dict[str, int]]:
-    """(dia, turno, modelo) -> {aprovada, reprovada}, das passagens da RAS por Aprovado e Reprovado."""
+CONTADORES = ("aprovada", "reprovada", "com_defeito", "retrabalhada", "primeira")
+
+
+@dataclass
+class Evento:
+    """Um notebook contado no período: o que aconteceu, quando e de que modelo."""
+
+    tipo: str  # um dos CONTADORES
+    instante: datetime
+    modelo_id: int
+
+
+@dataclass
+class EtapasDoCalculo:
+    aprovacao: set[int]   # passar do OQC (Embalagem, Expedição) = aprovado
+    reprovacao: set[int]  # Reprovado (Triagem)
+    fluxo: set[int]       # fluxo principal (ordem < 900): voltar a ele depois de reprovado = retrabalho
+    scrap: set[int]
+
+
+def _etapas(sessao: Session) -> EtapasDoCalculo:
+    etapas = list(sessao.scalars(select(Etapa)))
+    oqc = next((e for e in etapas if e.nome == ETAPA_APROVADO_RAS), None)
+    return EtapasDoCalculo(
+        aprovacao={e.id for e in etapas if e.nome == ETAPA_APROVADO or (oqc is not None and oqc.ordem < e.ordem < ORDEM_LATERAL)},
+        reprovacao={e.id for e in etapas if e.nome in _ETAPAS_REPROVADO},
+        fluxo={e.id for e in etapas if e.ordem < ORDEM_LATERAL},
+        scrap={e.id for e in etapas if e.nome == ETAPA_SCRAP},
+    )
+
+
+def eventos_producao(sessao: Session, f: Filtro) -> list[Evento]:
+    """Cada notebook entra uma vez só no resultado do período, pelas passagens da RAS:
+
+    - aprovada: passou do OQC para a frente (Embalagem/Expedição) no período, mesmo que tenha sido reparado antes;
+    - reprovada: foi para Reprovado (Triagem) no período e não chegou a ser aprovado nele;
+    - com_defeito: foi para Reprovado no período (base do índice de defeitos);
+    - retrabalhada: voltou ao fluxo principal no período depois de ter ido para Reprovado (reprocesso ou reparo);
+    - primeira: aprovada sem nunca ter passado por Reprovado antes (FPY).
+    Chegar no OQC não é aprovação: o notebook ainda vai ser inspecionado.
+    """
     inicio, fim = _janela(f)
-    linhas = sessao.execute(
-        select(Passagem.registrada_em, Etapa.nome, Producao.modelo_id)
-        .join(Etapa, Etapa.id == Passagem.etapa_id)
+    et = _etapas(sessao)
+    na_janela = (Passagem.registrada_em >= inicio, Passagem.registrada_em < fim)
+    filtro_modelo = (Producao.modelo_id == f.modelo_id,) if f.modelo_id else ()
+
+    aprovada: dict[int, tuple[datetime, int]] = {}
+    reprovada: dict[int, tuple[datetime, int]] = {}
+    for producao_id, etapa_id, quando, modelo_id in sessao.execute(
+        select(Passagem.producao_id, Passagem.etapa_id, Passagem.registrada_em, Producao.modelo_id)
         .join(Producao, Producao.id == Passagem.producao_id)
-        .where(Passagem.registrada_em >= inicio, Passagem.registrada_em < fim,
-               Etapa.nome.in_([*_ETAPAS_APROVADO, *_ETAPAS_REPROVADO]))
-    ).all()
-    resultado: dict[tuple[date, int, int], dict[str, int]] = defaultdict(lambda: {"aprovada": 0, "reprovada": 0})
-    for quando, etapa, modelo_id in linhas:
-        dia, turno = turnos.classificar(quando)
-        if turno is None or (f.turno_id and turno.id != f.turno_id) or (f.modelo_id and modelo_id != f.modelo_id):
+        .where(*na_janela, *filtro_modelo, Passagem.etapa_id.in_(et.aprovacao | et.reprovacao))
+    ):
+        alvo = aprovada if etapa_id in et.aprovacao else reprovada
+        if producao_id not in alvo or quando < alvo[producao_id][0]:
+            alvo[producao_id] = (quando, modelo_id)
+
+    # Voltou ao fluxo principal depois de uma passagem por Reprovado (a reprovação pode ser de antes do período).
+    rep = aliased(Passagem)
+    antes = or_(rep.registrada_em < Passagem.registrada_em,
+                and_(rep.registrada_em == Passagem.registrada_em, rep.id < Passagem.id))
+    retorno: dict[int, tuple[datetime, int]] = {}
+    for producao_id, quando, modelo_id in sessao.execute(
+        select(Passagem.producao_id, Passagem.registrada_em, Producao.modelo_id)
+        .join(Producao, Producao.id == Passagem.producao_id)
+        .where(*na_janela, *filtro_modelo, Passagem.etapa_id.in_(et.fluxo),
+               exists().where(rep.producao_id == Passagem.producao_id, rep.etapa_id.in_(et.reprovacao), antes))
+    ):
+        if producao_id not in retorno or quando < retorno[producao_id][0]:
+            retorno[producao_id] = (quando, modelo_id)
+
+    # Primeira reprovação de cada aprovado (para saber se foi aprovado de primeira).
+    primeira_reprovacao: dict[int, datetime] = dict(sessao.execute(
+        select(Passagem.producao_id, func.min(Passagem.registrada_em))
+        .where(Passagem.producao_id.in_(list(aprovada)), Passagem.etapa_id.in_(et.reprovacao))
+        .group_by(Passagem.producao_id)
+    ).all()) if aprovada else {}
+
+    eventos: list[Evento] = []
+    for producao_id, (quando, modelo_id) in aprovada.items():
+        eventos.append(Evento("aprovada", quando, modelo_id))
+        if producao_id not in primeira_reprovacao or primeira_reprovacao[producao_id] > quando:
+            eventos.append(Evento("primeira", quando, modelo_id))
+    for producao_id, (quando, modelo_id) in reprovada.items():
+        eventos.append(Evento("com_defeito", quando, modelo_id))
+        if producao_id not in aprovada:
+            eventos.append(Evento("reprovada", quando, modelo_id))
+    eventos.extend(Evento("retrabalhada", quando, modelo_id) for quando, modelo_id in retorno.values())
+    return eventos
+
+
+def _vazio() -> dict[str, int]:
+    return dict.fromkeys(CONTADORES, 0)
+
+
+def producao(sessao: Session, f: Filtro, turnos: Turnos,
+             eventos: list[Evento] | None = None) -> dict[tuple[date, int, int], dict[str, int]]:
+    """(dia, turno, modelo) -> contadores de eventos_producao (aprovada + reprovada = realizada)."""
+    resultado: dict[tuple[date, int, int], dict[str, int]] = defaultdict(_vazio)
+    for e in eventos if eventos is not None else eventos_producao(sessao, f):
+        dia, turno = turnos.classificar(e.instante)
+        if turno is None or (f.turno_id and turno.id != f.turno_id):
             continue
-        resultado[(dia, turno.id, modelo_id)]["aprovada" if etapa in _ETAPAS_APROVADO else "reprovada"] += 1
+        resultado[(dia, turno.id, e.modelo_id)][e.tipo] += 1
     return resultado
 
 
-def metas(sessao: Session, f: Filtro) -> list[Meta]:
-    consulta = select(Meta).where(Meta.data >= f.de, Meta.data <= f.ate)
-    if f.turno_id:
-        consulta = consulta.where(Meta.turno_id == f.turno_id)
+def scrap(sessao: Session, f: Filtro, turnos: Turnos) -> int:
+    """Notebooks que foram para Scrap no período (no turno e no modelo do filtro)."""
+    inicio, fim = _janela(f)
+    consulta = (select(Passagem.producao_id, func.min(Passagem.registrada_em))
+                .join(Producao, Producao.id == Passagem.producao_id)
+                .where(Passagem.registrada_em >= inicio, Passagem.registrada_em < fim,
+                       Passagem.etapa_id.in_(_etapas(sessao).scrap))
+                .group_by(Passagem.producao_id))
     if f.modelo_id:
-        consulta = consulta.where(Meta.modelo_id == f.modelo_id)
-    return list(sessao.scalars(consulta))
+        consulta = consulta.where(Producao.modelo_id == f.modelo_id)
+    total = 0
+    for _, quando in sessao.execute(consulta):
+        _, turno = turnos.classificar(quando)
+        if turno is not None and (not f.turno_id or turno.id == f.turno_id):
+            total += 1
+    return total
+
+
+@dataclass
+class MetaEfetiva:
+    data: date
+    turno_id: int
+    modelo_id: int
+    quantidade: int
+    origem: str  # "OP" ou "manual"
+
+
+def metas(sessao: Session, f: Filtro) -> list[MetaEfetiva]:
+    """Meta de cada dia, turno e modelo: a soma das OPs planejadas para ele (com data e turno, não canceladas);
+    sem OP planejada, vale a meta lançada à mão no Dashboard. Assim o PCP não cadastra a mesma meta duas vezes."""
+    ops = (select(OrdemProducao.data_planejada, OrdemProducao.turno_id, OrdemProducao.modelo_id,
+                  func.sum(OrdemProducao.quantidade_meta))
+           .where(OrdemProducao.status_op != StatusOP.CANCELADA.value, OrdemProducao.data_planejada >= f.de,
+                  OrdemProducao.data_planejada <= f.ate, OrdemProducao.turno_id.is_not(None))
+           .group_by(OrdemProducao.data_planejada, OrdemProducao.turno_id, OrdemProducao.modelo_id))
+    manuais = select(Meta).where(Meta.data >= f.de, Meta.data <= f.ate)
+    if f.turno_id:
+        ops = ops.where(OrdemProducao.turno_id == f.turno_id)
+        manuais = manuais.where(Meta.turno_id == f.turno_id)
+    if f.modelo_id:
+        ops = ops.where(OrdemProducao.modelo_id == f.modelo_id)
+        manuais = manuais.where(Meta.modelo_id == f.modelo_id)
+    lista = [MetaEfetiva(d, t, m, int(q), "OP") for d, t, m, q in sessao.execute(ops)]
+    planejadas = {(m.data, m.turno_id, m.modelo_id) for m in lista}
+    lista += [MetaEfetiva(m.data, m.turno_id, m.modelo_id, m.quantidade, "manual") for m in sessao.scalars(manuais)
+              if (m.data, m.turno_id, m.modelo_id) not in planejadas]
+    return lista
 
 
 def ocorrencias(sessao: Session, f: Filtro, turnos: Turnos) -> list[Ocorrencia]:
@@ -242,7 +377,8 @@ def _contagem(valores) -> list[dict[str, Any]]:
 def painel(sessao: Session, f: Filtro) -> dict[str, Any]:
     f.validar()
     turnos = Turnos(sessao)
-    prod = producao(sessao, f, turnos)
+    eventos = eventos_producao(sessao, f)
+    prod = producao(sessao, f, turnos, eventos)
     lista_metas = metas(sessao, f)
     ocs = ocorrencias(sessao, f, turnos)
     lista_chamados = chamados(sessao, f, turnos)
@@ -250,16 +386,19 @@ def painel(sessao: Session, f: Filtro) -> dict[str, Any]:
     lista_perdas = perdas(sessao, f)
     limites = {l.indicador: l for l in sessao.scalars(select(Limite))}
 
-    aprovada = sum(v["aprovada"] for v in prod.values())
-    reprovada = sum(v["reprovada"] for v in prod.values())
+    total = _vazio()
+    for v in prod.values():
+        for chave in CONTADORES:
+            total[chave] += v[chave]
+    aprovada, reprovada = total["aprovada"], total["reprovada"]
     realizada = aprovada + reprovada
+    com_defeito, retrabalho, primeira = total["com_defeito"], total["retrabalhada"], total["primeira"]
     meta = sum(m.quantidade for m in lista_metas)
-    retrabalho = sum(1 for o in ocs if o.situacao_produto == SituacaoProduto.EM_REPROCESSO)
     minutos_parada = sum(p.minutos for p in lista_paradas)
     minutos_turno = sum(turnos.por_id[t].duracao_min for (_, t) in {(d, t) for d, t, _ in prod})
     minutos_produtivos = max(minutos_turno - minutos_parada, 0)
     atendimento = _pct(realizada, meta)
-    defeitos = _pct(reprovada, realizada)
+    defeitos = _pct(com_defeito, realizada)
     indice_retrabalho = _pct(retrabalho, realizada)
     por_tipo = _contagem_somada((p.tipo.nome, p.quantidade) for p in lista_perdas)
 
@@ -284,7 +423,8 @@ def painel(sessao: Session, f: Filtro) -> dict[str, Any]:
         "periodo": {"de": f.de, "ate": f.ate},
         "producao": {"realizada": realizada, "aprovada": aprovada, "reprovada": reprovada, "meta": meta},
         "atendimento_meta": {"valor": atendimento, "semaforo": semaforo(limites, Indicador.ATENDIMENTO_META, atendimento)},
-        "indice_defeitos": {"valor": defeitos, "semaforo": semaforo(limites, Indicador.INDICE_DEFEITOS, defeitos)},
+        "indice_defeitos": {"valor": defeitos, "com_defeito": com_defeito,
+                            "semaforo": semaforo(limites, Indicador.INDICE_DEFEITOS, defeitos)},
         "indice_retrabalho": {"valor": indice_retrabalho, "retrabalho": retrabalho,
                               "semaforo": semaforo(limites, Indicador.INDICE_RETRABALHO, indice_retrabalho)},
         "produtividade": {
@@ -305,8 +445,6 @@ def painel(sessao: Session, f: Filtro) -> dict[str, Any]:
                 for i in range((f.ate - f.de).days + 1)
             ],
             "defeitos_por_estacao": _contagem(o.estacao.nome for o in ocs),
-            "retrabalho_por_estacao": _contagem(o.estacao.nome for o in ocs
-                                                if o.situacao_produto == SituacaoProduto.EM_REPROCESSO),
             "parada_por_turno": [{"rotulo": t.nome, "minutos": parada_turno[t.nome]} for t in turnos.lista
                                  if not f.turno_id or t.id == f.turno_id],
         },
@@ -317,25 +455,32 @@ def painel(sessao: Session, f: Filtro) -> dict[str, Any]:
         "qualidade": _qualidade(ocs, f),
         "manutencao": _manutencao(sessao, f, turnos, lista_chamados, lista_paradas, em_andamento),
         "materiais": materiais(sessao, f),
-        "oee": _oee(aprovada, reprovada, realizada, atendimento, minutos_turno, minutos_produtivos),
-        "qualidade_pim": _qualidade_pim(sessao, f, lista_perdas),
-        "quadro_hora_a_hora": _quadro_hora_a_hora(sessao, f, turnos, lista_metas),
+        "ordens": ordens(sessao, f),
+        "reprovacoes_por_motivo": reprovacoes_por_motivo(sessao, f, turnos),
+        "bancada": bancada(sessao, f, turnos),
+        "manutencao_planejada": manutencao_planejada(sessao, f, turnos),
+        "reposicao": reposicao(sessao),
+        "oee": _oee(primeira, realizada, atendimento, minutos_turno, minutos_produtivos),
+        "qualidade_pim": _qualidade_pim(sessao, f, turnos, lista_perdas, realizada, primeira, retrabalho,
+                                        indice_retrabalho),
+        "quadro_hora_a_hora": _quadro_hora_a_hora(f, turnos, lista_metas, eventos),
         "conformidade_ppb": _conformidade_ppb(sessao, f),
         "detalhamento_paradas": _detalhamento_paradas(lista_chamados, minutos_parada),
     }
 
 
 def _oee(
-    aprovada: int,
-    reprovada: int,
+    primeira: int,
     realizada: int,
     atendimento_meta: float | None,
     minutos_turno: int,
     minutos_produtivos: int,
 ) -> dict[str, Any]:
+    """Disponibilidade da LINHA (turno com produção menos paradas, não a das máquinas da MNT) × performance
+    (atendimento da meta, até 100%) × qualidade (aprovados de primeira ÷ realizados, o mesmo que o FPY)."""
     disponibilidade = _pct(minutos_produtivos, minutos_turno)
     performance = round(min(100.0, atendimento_meta), 1) if atendimento_meta is not None else None
-    qualidade = _pct(aprovada, realizada)
+    qualidade = _pct(primeira, realizada)
     if disponibilidade is not None and performance is not None and qualidade is not None:
         oee_pct = round((disponibilidade / 100.0) * (performance / 100.0) * (qualidade / 100.0) * 100.0, 1)
     else:
@@ -345,26 +490,26 @@ def _oee(
         "disponibilidade_pct": disponibilidade,
         "performance_pct": performance,
         "qualidade_pct": qualidade,
-        "unidades_boas": aprovada,
-        "unidades_reprovadas": reprovada,
+        "unidades_boas": primeira,
+        "unidades_reprovadas": realizada - primeira,
     }
 
 
-def _qualidade_pim(sessao: Session, f: Filtro, lista_perdas: list[Perda]) -> dict[str, Any]:
-    inicio, fim = _janela(f)
-    consulta = select(Producao).where(Producao.iniciada_em >= inicio, Producao.iniciada_em < fim)
+def _qualidade_pim(sessao: Session, f: Filtro, turnos: Turnos, lista_perdas: list[Perda], realizada: int,
+                   primeira: int, retrabalho: int, indice_retrabalho: float | None) -> dict[str, Any]:
+    """FPY, retrabalho e scrap sobre os mesmos notebooks da produção realizada; reparo e MRB são o que está lá agora."""
+    consulta = (select(Etapa.nome, func.count()).join(Producao, Producao.etapa_id == Etapa.id)
+                .where(Etapa.nome.in_([ETAPA_TRIAGEM, ETAPA_REPARO, ETAPA_RETESTE, ETAPA_MRB]))
+                .group_by(Etapa.nome))
     if f.modelo_id:
         consulta = consulta.where(Producao.modelo_id == f.modelo_id)
-    prods = list(sessao.scalars(consulta).unique())
-
-    unidades_avaliadas = len(prods)
-    fpy_aprovadas = sum(1 for p in prods if p.aprovado_primeira_vez)
-    reprocessadas = sum(1 for p in prods if not p.aprovado_primeira_vez or p.qtd_retrabalhos > 0)
-    em_reparo = sum(
-        1 for p in prods if p.etapa and p.etapa.nome in (ETAPA_TRIAGEM, ETAPA_REPARO, ETAPA_RETESTE)
-    )
-    em_quarentena_mrb = sum(1 for p in prods if p.etapa and p.etapa.nome == ETAPA_MRB)
-    scrap = sum(1 for p in prods if p.etapa and p.etapa.nome == ETAPA_SCRAP)
+    agora = dict(sessao.execute(consulta).all())
+    unidades_avaliadas = realizada
+    fpy_aprovadas = primeira
+    reprocessadas = retrabalho
+    em_reparo = sum(agora.get(n, 0) for n in (ETAPA_TRIAGEM, ETAPA_REPARO, ETAPA_RETESTE))
+    em_quarentena_mrb = agora.get(ETAPA_MRB, 0)
+    qtd_scrap = scrap(sessao, f, turnos)
     perdas_automaticas = sum(
         p.quantidade for p in lista_perdas if p.origem in ("automatico_reparo", "automatico_mrb")
     )
@@ -375,9 +520,9 @@ def _qualidade_pim(sessao: Session, f: Filtro, lista_perdas: list[Perda]) -> dic
         "fpy_aprovadas": fpy_aprovadas,
         "fpy_pct": _pct(fpy_aprovadas, unidades_avaliadas),
         "reprocessadas": reprocessadas,
-        "retrabalho_pct": _pct(reprocessadas, unidades_avaliadas),
-        "scrap": scrap,
-        "scrap_pct": _pct(scrap, unidades_avaliadas),
+        "retrabalho_pct": indice_retrabalho,
+        "scrap": qtd_scrap,
+        "scrap_pct": _pct(qtd_scrap, unidades_avaliadas),
         "em_reparo": em_reparo,
         "em_quarentena_mrb": em_quarentena_mrb,
         "perdas_automaticas": perdas_automaticas,
@@ -386,31 +531,18 @@ def _qualidade_pim(sessao: Session, f: Filtro, lista_perdas: list[Perda]) -> dic
 
 
 def _quadro_hora_a_hora(
-    sessao: Session, f: Filtro, turnos: Turnos, lista_metas: list[Meta]
+    f: Filtro, turnos: Turnos, lista_metas: list[MetaEfetiva], eventos: list[Evento]
 ) -> list[dict[str, Any]]:
-    inicio, fim = _janela(f)
-    consulta = (
-        select(Passagem.registrada_em, Etapa.nome, Producao.modelo_id)
-        .join(Etapa, Etapa.id == Passagem.etapa_id)
-        .join(Producao, Producao.id == Passagem.producao_id)
-        .where(
-            Etapa.nome.in_([*_ETAPAS_APROVADO, *_ETAPAS_REPROVADO]),
-            Passagem.registrada_em >= inicio,
-            Passagem.registrada_em < fim,
-        )
-    )
-    if f.modelo_id:
-        consulta = consulta.where(Producao.modelo_id == f.modelo_id)
-
     por_hora: dict[int, dict[str, int]] = defaultdict(lambda: {"aprovada": 0, "reprovada": 0})
     turno_hora: dict[int, str] = {}
-    for quando, etapa_nome, _ in sessao.execute(consulta):
-        _, turno = turnos.classificar(quando)
+    for e in eventos:
+        if e.tipo not in ("aprovada", "reprovada"):
+            continue
+        _, turno = turnos.classificar(e.instante)
         if f.turno_id and (turno is None or turno.id != f.turno_id):
             continue
-        hora = tempo.utc(quando).astimezone(tempo.FUSO_FABRICA).hour
-        chave = "aprovada" if etapa_nome in _ETAPAS_APROVADO else "reprovada"
-        por_hora[hora][chave] += 1
+        hora = tempo.utc(e.instante).astimezone(tempo.FUSO_FABRICA).hour
+        por_hora[hora][e.tipo] += 1
         if turno is not None:
             turno_hora[hora] = turno.nome
 
@@ -462,25 +594,38 @@ def _conformidade_ppb(sessao: Session, f: Filtro) -> dict[str, Any]:
                                       .group_by(Consumo.origem_fiscal)).all():
         por_origem[orig] += int(total)
 
-    consulta_prods = select(Producao).where(Producao.iniciada_em >= inicio, Producao.iniciada_em < fim)
+    # Notebooks que chegaram na Expedição no período e, deles, os com rastreabilidade completa: cada componente da
+    # lista do modelo tem consumo registrado com origem fiscal (o que a prestação de contas do PPB pede).
+    consulta_exp = (select(Producao.id, Producao.modelo_id)
+                    .join(Passagem, Passagem.producao_id == Producao.id)
+                    .join(Etapa, Etapa.id == Passagem.etapa_id)
+                    .where(Etapa.nome == ETAPA_FINAL, Passagem.registrada_em >= inicio, Passagem.registrada_em < fim)
+                    .distinct())
     if f.modelo_id:
-        consulta_prods = consulta_prods.where(Producao.modelo_id == f.modelo_id)
-    prods = list(sessao.scalars(consulta_prods).unique())
-
-    unidades_ns_ativo = len(prods)
-    unidades_com_ns_e_pcb = sum(1 for p in prods if p.id_unica and p.numero_serie and p.ordem_producao_id is not None)
-    unidades_expedidas = sum(1 for p in prods if p.etapa and p.etapa.nome == ETAPA_FINAL)
-    total_baixas = sum(por_origem.values())
+        consulta_exp = consulta_exp.where(Producao.modelo_id == f.modelo_id)
+    expedidos = dict(sessao.execute(consulta_exp).all())
+    lista_modelo: dict[int, set[int]] = defaultdict(set)
+    for modelo_id, componente_id in sessao.execute(
+        select(ModeloComponente.modelo_id, ModeloComponente.componente_id)
+        .where(ModeloComponente.modelo_id.in_(set(expedidos.values())))
+    ):
+        lista_modelo[modelo_id].add(componente_id)
+    consumidos: dict[int, set[int]] = defaultdict(set)
+    for producao_id, componente_id in sessao.execute(
+        select(Consumo.producao_id, Consumo.componente_id)
+        .where(Consumo.producao_id.in_(list(expedidos)), Consumo.origem_fiscal.is_not(None))
+    ):
+        consumidos[producao_id].add(componente_id)
+    conformes = sum(1 for pid, mid in expedidos.items() if lista_modelo[mid] and lista_modelo[mid] <= consumidos[pid])
 
     return {
         "ppb_zfm": por_origem.get(OrigemFiscal.PPB_ZFM.value, 0),
         "nacional": por_origem.get(OrigemFiscal.NACIONAL.value, 0),
         "importado": por_origem.get(OrigemFiscal.IMPORTADO.value, 0),
-        "total_baixas": total_baixas,
-        "unidades_ns_ativo": unidades_ns_ativo,
-        "unidades_conformes_ltai": unidades_com_ns_e_pcb,
-        "unidades_expedidas": unidades_expedidas,
-        "rastreabilidade_completa_pct": _pct(unidades_com_ns_e_pcb, unidades_ns_ativo) if unidades_ns_ativo else 100.0,
+        "total_baixas": sum(por_origem.values()),
+        "unidades_expedidas": len(expedidos),
+        "unidades_conformes_ltai": conformes,
+        "rastreabilidade_completa_pct": _pct(conformes, len(expedidos)),
     }
 
 
@@ -522,11 +667,13 @@ def _contagem_somada(pares) -> list[dict[str, Any]]:
     return [{"rotulo": r, "quantidade": n} for r, n in sorted(total.items(), key=lambda x: (-x[1], x[0]))]
 
 
-def _linhas_producao(prod, lista_metas: list[Meta], turnos: Turnos, modelos: dict[int, str]) -> list[dict[str, Any]]:
+def _linhas_producao(prod, lista_metas: list[MetaEfetiva], turnos: Turnos, modelos: dict[int, str]) -> list[dict[str, Any]]:
     """Uma linha por dia, turno e modelo com produção ou meta, da mais recente para a mais antiga."""
     meta_por_chave: Counter = Counter()
+    origem: dict[tuple[date, int, int], str] = {}
     for m in lista_metas:
         meta_por_chave[(m.data, m.turno_id, m.modelo_id)] += m.quantidade
+        origem[(m.data, m.turno_id, m.modelo_id)] = m.origem
     linhas = []
     for chave in sorted(set(prod) | set(meta_por_chave), key=lambda c: (c[0], turnos.por_id[c[1]].hora_inicio, modelos[c[2]]),
                         reverse=True):
@@ -537,6 +684,7 @@ def _linhas_producao(prod, lista_metas: list[Meta], turnos: Turnos, modelos: dic
         linhas.append({
             "data": dia, "turno_id": turno_id, "turno": turnos.por_id[turno_id].nome, "modelo": modelos[modelo_id],
             "realizada": realizada, "aprovada": v["aprovada"], "reprovada": v["reprovada"], "meta": meta,
+            "meta_origem": origem.get(chave),
             "atendimento_meta": _pct(realizada, meta),
         })
     return linhas
@@ -611,6 +759,7 @@ def _qualidade(ocs: list[Ocorrencia], f: Filtro) -> dict[str, Any]:
         "criticas": len(criticas),
         "criticas_pendentes": sum(1 for o in criticas if o.status != StatusOcorrencia.RESOLVIDA),
         "por_tipo": _contagem(o.tipo_defeito.nome for o in ocs),
+        "por_maquina": _contagem(f"{o.equipamento.codigo_tag} · {o.equipamento.nome}" for o in ocs)[:10],
         "por_dia": [{"data": d.isoformat(), "quantidade": por_dia[d]} for d in _dias(f)],
         "criticas_recentes": [
             {"id": o.id, "ocorrida_em": tempo.utc(o.ocorrida_em), "defeito": o.tipo_defeito.nome,
@@ -719,4 +868,176 @@ def materiais(sessao: Session, f: Filtro) -> dict[str, Any]:
         ],
         "pendencias_por_componente": sorted((componente(cid, ids) for cid, ids in producoes.items()),
                                             key=lambda x: (-x["producoes"], x["sku"])),
+    }
+
+
+# ---------------------------------------------------------------- dados das outras áreas (PCP, bancada, MNT)
+
+
+def _no_filtro(instante: datetime, f: Filtro, turnos: Turnos) -> bool:
+    """O evento está no turno do filtro (sem filtro de turno, vale qualquer horário)."""
+    if not f.turno_id:
+        return True
+    _, turno = turnos.classificar(instante)
+    return turno is not None and turno.id == f.turno_id
+
+
+OP_ATIVAS = (StatusOP.PLANEJADA, StatusOP.AGUARDANDO_KITTING, StatusOP.AGUARDANDO_ABASTECIMENTO,
+             StatusOP.LIBERADA_SETUP, StatusOP.EM_PRODUCAO)
+
+
+def ordens(sessao: Session, f: Filtro) -> dict[str, Any]:
+    """OPs em aberto agora e as planejadas para o período, com o andamento das unidades de cada uma."""
+    consulta = select(OrdemProducao).where(or_(
+        OrdemProducao.status_op.in_([s.value for s in OP_ATIVAS]),
+        and_(OrdemProducao.data_planejada >= f.de, OrdemProducao.data_planejada <= f.ate)))
+    if f.modelo_id:
+        consulta = consulta.where(OrdemProducao.modelo_id == f.modelo_id)
+    lista = list(sessao.scalars(consulta.order_by(OrdemProducao.data_planejada.nulls_last(), OrdemProducao.id)).unique())
+    oqc = sessao.scalar(select(Etapa.ordem).where(Etapa.nome == ETAPA_APROVADO_RAS))
+    andamento: dict[int, Counter] = defaultdict(Counter)
+    if lista:
+        for op_id, ordem, nome, qtd in sessao.execute(
+            select(Producao.ordem_producao_id, Etapa.ordem, Etapa.nome, func.count())
+            .join(Etapa, Etapa.id == Producao.etapa_id)
+            .where(Producao.ordem_producao_id.in_([o.id for o in lista]))
+            .group_by(Producao.ordem_producao_id, Etapa.ordem, Etapa.nome)
+        ):
+            if nome == ETAPA_SCRAP:
+                andamento[op_id]["scrap"] += qtd
+            elif ordem >= ORDEM_LATERAL:
+                andamento[op_id]["reparo"] += qtd
+            elif oqc is not None and ordem > oqc:
+                andamento[op_id]["aprovadas"] += qtd
+            else:
+                andamento[op_id]["em_linha"] += qtd
+    nomes_turno = {t.id: t.nome for t in sessao.scalars(select(Turno))}
+    status = Counter(o.status_op for o in lista if o.status_op in OP_ATIVAS)
+    return {
+        "abertas": sum(status.values()),
+        "por_status": {s.value: status[s.value] for s in OP_ATIVAS},
+        "lista": [{
+            "id": o.id, "codigo": o.codigo_op, "modelo": o.modelo.nome, "status": o.status_op, "meta": o.quantidade_meta,
+            "data_planejada": o.data_planejada, "turno": nomes_turno.get(o.turno_id) if o.turno_id else None,
+            "aprovadas": andamento[o.id]["aprovadas"], "em_linha": andamento[o.id]["em_linha"],
+            "reparo": andamento[o.id]["reparo"], "scrap": andamento[o.id]["scrap"],
+            "progresso": _pct(andamento[o.id]["aprovadas"], o.quantidade_meta),
+        } for o in lista[:30]],
+    }
+
+
+def reprovacoes_por_motivo(sessao: Session, f: Filtro, turnos: Turnos) -> list[dict[str, Any]]:
+    """Pareto dos motivos das não conformidades registradas na Rastreabilidade no período."""
+    inicio, fim = _janela(f)
+    consulta = (select(NaoConformidade.motivo_reprovacao, NaoConformidade.registrada_em)
+                .join(Producao, Producao.id == NaoConformidade.producao_id)
+                .where(NaoConformidade.registrada_em >= inicio, NaoConformidade.registrada_em < fim))
+    if f.modelo_id:
+        consulta = consulta.where(Producao.modelo_id == f.modelo_id)
+    return _contagem((motivo or "").strip() or "Sem motivo informado"
+                     for motivo, quando in sessao.execute(consulta) if _no_filtro(quando, f, turnos))[:10]
+
+
+def bancada(sessao: Session, f: Filtro, turnos: Turnos) -> dict[str, Any]:
+    """Bancada de reparo, MRB e planos 8D/5W2H: o que foi feito no período e o que está pendente agora."""
+    inicio, fim = _janela(f)
+    agora = tempo.agora()
+
+    def do_modelo(consulta, coluna_producao):
+        if f.modelo_id:
+            return consulta.join(Producao, Producao.id == coluna_producao).where(Producao.modelo_id == f.modelo_id)
+        return consulta
+
+    concluidos = [l for l in sessao.scalars(do_modelo(
+        select(LaudoReparo).where(LaudoReparo.concluido_em >= inicio, LaudoReparo.concluido_em < fim),
+        LaudoReparo.producao_id)).unique() if _no_filtro(l.concluido_em, f, turnos)]
+    retestes = [l for l in sessao.scalars(do_modelo(
+        select(LaudoReparo).where(LaudoReparo.retestado_em >= inicio, LaudoReparo.retestado_em < fim),
+        LaudoReparo.producao_id)).unique() if _no_filtro(l.retestado_em, f, turnos)]
+    pendentes = list(sessao.scalars(do_modelo(
+        select(LaudoReparo).where(or_(LaudoReparo.concluido_em.is_(None),
+                                      and_(LaudoReparo.resultado_reteste.is_(None),
+                                           LaudoReparo.parecer_reparo == ParecerReparo.ENVIAR_RETESTE.value))),
+        LaudoReparo.producao_id)).unique())
+    decisoes = [d for d in sessao.scalars(do_modelo(
+        select(DecisaoMRB).where(DecisaoMRB.decidido_em >= inicio, DecisaoMRB.decidido_em < fim),
+        DecisaoMRB.producao_id)).unique() if _no_filtro(d.decidido_em, f, turnos)]
+    consulta_mrb = (select(func.count()).select_from(Producao).join(Etapa, Etapa.id == Producao.etapa_id)
+                    .where(Etapa.nome == ETAPA_MRB))
+    if f.modelo_id:
+        consulta_mrb = consulta_mrb.where(Producao.modelo_id == f.modelo_id)
+
+    planos = list(sessao.scalars(select(PlanoAcao).where(PlanoAcao.status != StatusPlanoAcao.CONCLUIDO_EFICAZ.value)))
+    acoes = [a for p in planos for a in p.acoes if a.status != StatusAcao5W2H.CONCLUIDA]
+    atrasadas = sorted((a for a in acoes if a.quando is not None and tempo.utc(a.quando) < agora),
+                       key=lambda a: tempo.utc(a.quando))
+    tempos = [tempo.minutos_entre(l.iniciado_em, l.concluido_em, minimo=0) for l in concluidos]
+    return {
+        "reparos_concluidos": len(concluidos),
+        "tempo_medio_reparo_min": round(sum(tempos) / len(tempos)) if tempos else None,
+        "por_causa": _contagem(l.causa_defeito or "NAO_INFORMADA" for l in concluidos),
+        "enviados_scrap": sum(1 for l in concluidos if l.parecer_reparo == ParecerReparo.SOLICITAR_SCRAP),
+        "reteste_aprovados": sum(1 for l in retestes if l.resultado_reteste == ResultadoReteste.APROVADO),
+        "reteste_reprovados": sum(1 for l in retestes if l.resultado_reteste == ResultadoReteste.REPROVADO),
+        "na_bancada_agora": sum(1 for l in pendentes if l.concluido_em is None),
+        "aguardando_reteste_agora": sum(1 for l in pendentes if l.concluido_em is not None),
+        "mrb_decisoes": _contagem(d.decisao for d in decisoes),
+        "mrb_aguardando_agora": sessao.scalar(consulta_mrb) or 0,
+        "planos_8d_abertos": len(planos),
+        "planos_8d_aguardando_verificacao": sum(1 for p in planos if p.status == StatusPlanoAcao.AGUARDANDO_VERIFICACAO),
+        "acoes_5w2h_pendentes": len(acoes),
+        "total_acoes_atrasadas": len(atrasadas),
+        "acoes_5w2h_atrasadas": [
+            {"plano_id": a.plano_id, "o_que": a.o_que, "quem": a.quem.nome, "quando": tempo.utc(a.quando),
+             "dias_atraso": max((agora - tempo.utc(a.quando)).days, 0)}
+            for a in atrasadas[:5]],
+    }
+
+
+def manutencao_planejada(sessao: Session, f: Filtro, turnos: Turnos) -> dict[str, Any]:
+    """Preventivas vencidas e próximas, peças de manutenção (MRO) abaixo do mínimo e checklists TPM do período."""
+    inicio, fim = _janela(f)
+    agora = tempo.agora()
+    planos = list(sessao.scalars(select(PlanoPreventiva).where(PlanoPreventiva.ativo.is_(True))
+                                 .order_by(PlanoPreventiva.proxima_execucao_em)))
+    vencidos = [p for p in planos if tempo.utc(p.proxima_execucao_em) < agora]
+    proximos = [p for p in planos if agora <= tempo.utc(p.proxima_execucao_em) < agora + timedelta(days=7)]
+    pecas = sorted((p for p in sessao.scalars(select(Peca).where(Peca.ativo.is_(True)))
+                    if p.estoque_atual < p.estoque_minimo),
+                   key=lambda p: (p.estoque_atual - p.estoque_minimo, p.codigo_peca))
+    tpm = [c for c in sessao.scalars(select(ChecklistTPM).where(ChecklistTPM.registrado_em >= inicio,
+                                                                ChecklistTPM.registrado_em < fim)
+                                     .order_by(ChecklistTPM.registrado_em.desc()))
+           if _no_filtro(c.registrado_em, f, turnos)]
+    anomalias = [c for c in tpm if c.status == StatusTPM.ANOMALIA_DETECTADA]
+    estacoes = {e.id: e.nome for e in sessao.scalars(select(Estacao))}
+    return {
+        "preventivas_ativas": len(planos),
+        "preventivas_vencidas": [
+            {"plano": p.nome, "maquina": p.equipamento.codigo_tag, "nome": p.equipamento.nome,
+             "venceu_em": tempo.utc(p.proxima_execucao_em),
+             "dias_atraso": (agora - tempo.utc(p.proxima_execucao_em)).days}
+            for p in vencidos],
+        "preventivas_proximos_7_dias": len(proximos),
+        "pecas_abaixo_minimo": [
+            {"codigo": p.codigo_peca, "nome": p.nome, "estoque": float(p.estoque_atual),
+             "minimo": float(p.estoque_minimo), "unidade": p.unidade_medida} for p in pecas],
+        "tpm_checklists": len(tpm),
+        "tpm_anomalias": len(anomalias),
+        "tpm_anomalias_recentes": [
+            {"quando": tempo.utc(c.registrado_em), "estacao": estacoes.get(c.estacao_id, "?"),
+             "maquina": c.equipamento.codigo_tag if c.equipamento else None, "observacao": c.observacao,
+             "chamado_id": c.chamado_gerado_id} for c in anomalias[:5]],
+    }
+
+
+def reposicao(sessao: Session) -> dict[str, Any]:
+    """Pedidos de reposição de estoque em aberto agora (trazem material: ficam fora das pendências da linha)."""
+    abertas = list(sessao.scalars(select(Solicitacao).where(
+        Solicitacao.status.in_([s.value for s in SOLICITACAO_ABERTA]),
+        Solicitacao.motivo_solicitacao == MotivoSolicitacao.REPOSICAO_ESTOQUE.value)))
+    return {
+        "itens_abertos": len(abertas),
+        "pedidos_abertos": len({s.pedido_id if s.pedido_id is not None else -s.id for s in abertas}),
+        "unidades_pendentes": sum(max(s.quantidade - s.quantidade_baixada, 0) for s in abertas),
     }
