@@ -63,6 +63,9 @@ function passoRedondo(v: number): number {
               <li tabindex="0" [attr.aria-label]="c.dica">
                 @if (c.parcial) { <span class="hoje" aria-hidden="true">Hoje</span> }
                 <span class="coluna" [class.parcial]="c.parcial" [style.height.%]="c.altura"></span>
+                @if (mostraValoresColunas()) {
+                  <span class="valor-coluna" [class.parcial]="c.parcial" [style.bottom.%]="c.alturaValor" aria-hidden="true">{{ numero(c.realizada) }}</span>
+                }
                 @if (c.meta) { <span class="meta" [style.bottom.%]="c.alturaMeta" aria-hidden="true"></span> }
                 <span class="dica" role="tooltip">{{ c.dica }}</span>
               </li>
@@ -122,8 +125,18 @@ export class ProducaoMetaDia {
   protected readonly numero = numero;
   protected readonly tabela = signal(false);
 
-  /** Grade com passo redondo (1, 2 ou 5 × 10^n) e o topo logo acima do maior valor: o eixo nunca mostra 3, 7, 10. */
-  private readonly maior = computed(() => Math.max(1, ...this.dias().flatMap((d) => [d.realizada, d.meta])) * 1.05);
+  /**
+   * Grade com passo redondo (1, 2 ou 5 × 10^n) e o topo acima do maior valor: o eixo nunca mostra 3, 7, 10.
+   * A folga deixa espaço para o número em cima da coluna (ou do traço da meta, quando ele sobe para lá).
+   */
+  private readonly maior = computed(() => Math.max(1, ...this.dias().flatMap((d) => [
+    d.realizada * 1.12, d.meta * (this.valorSobreMeta(d) ? 1.12 : 1.05),
+  ])));
+
+  /** Traço da meta colado em cima da coluna: o número vai para cima do traço, para não ficar por baixo dele. */
+  private valorSobreMeta(d: DiaProducao): boolean {
+    return d.meta > 0 && d.meta >= d.realizada && d.meta - d.realizada <= d.meta * 0.15;
+  }
   private readonly passo = computed(() => passoRedondo(this.maior() / 4));
   private readonly faixas = computed(() => Math.max(1, Math.ceil(this.maior() / this.passo())));
   private readonly escala = computed(() => this.passo() * this.faixas());
@@ -132,6 +145,8 @@ export class ProducaoMetaDia {
   })));
   protected readonly tamanhoGrade = computed(() => `100% ${100 / this.faixas()}%`);
   protected readonly mostraValores = computed(() => this.dias().length <= 10);
+  /** Número em cima de cada coluna enquanto cabe (até 14 dias); com mais, fica a dica e a tabela. */
+  protected readonly mostraValoresColunas = computed(() => this.dias().length <= 14);
 
   protected readonly colunas = computed(() => {
     const ultimo = this.dias().length - 1;
@@ -139,10 +154,12 @@ export class ProducaoMetaDia {
       const parcial = this.parcial() && i === ultimo;
       const pct = d.meta ? (d.realizada / d.meta) * 100 : null;
       const textoAtendimento = pct === null ? 'sem meta' : `${numero(pct, 1)}%`;
+      const altura = (d.realizada / this.escala()) * 100;
+      const alturaMeta = (d.meta / this.escala()) * 100;
+      const alturaValor = this.valorSobreMeta(d) ? alturaMeta : altura;
       return {
         ...d, parcial, rotulo: diaMes(d.data), semana: diaSemana(d.data), textoAtendimento,
-        altura: (d.realizada / this.escala()) * 100,
-        alturaMeta: (d.meta / this.escala()) * 100,
+        altura, alturaMeta, alturaValor,
         dica: `${diaMes(d.data)} · ${numero(d.realizada)}${d.meta ? ` de ${numero(d.meta)} · ${textoAtendimento}` : ' · sem meta'}${parcial ? ' (parcial)' : ''}`,
       };
     });
