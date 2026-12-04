@@ -13,6 +13,7 @@ import { AbaGeral } from './paginas/aba-geral';
 import { AbaManutencao } from './paginas/aba-manutencao';
 import { AbaMateriais } from './paginas/aba-materiais';
 import { AbaProducao } from './paginas/aba-producao';
+import { AbaQualidade } from './paginas/aba-qualidade';
 import { csv } from './paginas/historico';
 import { Lancamentos } from './paginas/lancamentos';
 import { EstadoPainel, PainelDsh } from './paginas/painel';
@@ -37,7 +38,7 @@ function painel(p: Partial<Painel> = {}): Painel {
     periodo: { de: '2026-08-09', ate: '2026-08-15' },
     producao: { realizada: 1420, aprovada: 1360, reprovada: 60, meta: 1500 },
     atendimento_meta: { valor: 94.7, semaforo: 'amarelo' },
-    indice_defeitos: { valor: 4.2, semaforo: 'amarelo' },
+    indice_defeitos: { valor: 4.2, com_defeito: 60, semaforo: 'amarelo' },
     indice_retrabalho: { valor: 0, retrabalho: 0, semaforo: 'verde' },
     produtividade: { valor: 215.7, minutos_turno: 480, minutos_produtivos: 395 },
     tempo_parada: { minutos: 85, paradas: 1, em_andamento: 0 },
@@ -45,16 +46,16 @@ function painel(p: Partial<Painel> = {}): Painel {
     graficos: {
       producao_x_meta: [{ modelo: 'AMT N14', realizada: 1420, meta: 1500 }],
       producao_por_dia: [{ data: '2026-08-15', realizada: 1420, meta: 1500 }],
-      defeitos_por_estacao: [], retrabalho_por_estacao: [], parada_por_turno: [{ rotulo: '1º turno', minutos: 85 }],
+      defeitos_por_estacao: [], parada_por_turno: [{ rotulo: '1º turno', minutos: 85 }],
     },
     paradas_em_andamento: [],
     lead_time: { minutos: 400, expedidos: 3, por_modelo: [{ modelo: 'AMT N14', minutos: 400, expedidos: 3 }] },
     em_producao: { total: 5, por_etapa: [{ rotulo: 'Em Teste', quantidade: 4, lateral: false },
                                          { rotulo: 'Parado', quantidade: 1, lateral: true }] },
     producao_por_turno: [{ data: '2026-08-15', turno_id: 1, turno: '1º turno', modelo: 'AMT N14', realizada: 1420, aprovada: 1360,
-                           reprovada: 60, meta: 1500, atendimento_meta: 94.7 }],
+                           reprovada: 60, meta: 1500, meta_origem: 'OP', atendimento_meta: 94.7 }],
     qualidade: { ocorrencias: 3, abertas: 1, em_analise: 1, resolvidas: 1, criticas: 1, criticas_pendentes: 1,
-                 por_tipo: [{ rotulo: 'Tela', quantidade: 3 }], por_dia: [{ data: '2026-08-15', quantidade: 3 }], criticas_recentes: [] },
+                 por_tipo: [{ rotulo: 'Tela', quantidade: 3 }], por_maquina: [{ rotulo: 'TEST-02 · Testador', quantidade: 3 }], por_dia: [{ data: '2026-08-15', quantidade: 3 }], criticas_recentes: [] },
     manutencao: { disponibilidade: 91.15, mttr_minutos: 75, mtta_minutos: 10, mtbf_minutos: 875, chamados: 1, chamados_ativos: 0,
                   por_setor: [{ setor: 'Testes', minutos: 85, paradas: 1 }], por_dia: [{ data: '2026-08-15', minutos: 85 }],
                   por_maquina: [{ maquina: 'TEST-02', nome: 'Testador', setor: 'Testes', minutos: 85, paradas: 1, parada_agora: false }],
@@ -62,6 +63,27 @@ function painel(p: Partial<Painel> = {}): Painel {
     materiais: { pendentes: 1, parciais: 1, producoes_com_pendencia: 1, baixas: 1, unidades_baixadas: 4, limite_critico: 50,
                  estoque_critico: [{ sku: 'BAT-45WH', nome: 'Bateria 45 Wh', estoque: 4, pedido: 18, insuficiente: true }],
                  pendencias_por_componente: [{ sku: 'BAT-45WH', nome: 'Bateria 45 Wh', producoes: 1, quantidade: 18, insuficiente: true }] },
+    ordens: {
+      abertas: 1,
+      por_status: { PLANEJADA: 0, AGUARDANDO_KITTING: 0, AGUARDANDO_ABASTECIMENTO: 0, LIBERADA_SETUP: 0, EM_PRODUCAO: 1 },
+      lista: [{ id: 1, codigo: 'OP-2026-0001', modelo: 'AMT N14', status: 'EM_PRODUCAO', meta: 1500, data_planejada: '2026-08-15',
+                turno: '1º turno', aprovadas: 750, em_linha: 700, reparo: 40, scrap: 10, progresso: 50 }],
+    },
+    reprovacoes_por_motivo: [{ rotulo: 'Tela sem imagem', quantidade: 2 }],
+    bancada: {
+      reparos_concluidos: 2, tempo_medio_reparo_min: 30, por_causa: [{ rotulo: 'COMPONENTE_DEFEITUOSO', quantidade: 2 }],
+      enviados_scrap: 0, reteste_aprovados: 1, reteste_reprovados: 0, na_bancada_agora: 1, aguardando_reteste_agora: 1,
+      mrb_decisoes: [{ rotulo: 'APROVAR_SCRAP', quantidade: 1 }], mrb_aguardando_agora: 0, planos_8d_abertos: 1,
+      planos_8d_aguardando_verificacao: 0, acoes_5w2h_pendentes: 2, total_acoes_atrasadas: 1,
+      acoes_5w2h_atrasadas: [{ plano_id: 3, o_que: 'Trocar fornecedor do LCD', quem: 'Orlando', quando: '2026-08-14T14:00:00Z', dias_atraso: 1 }],
+    },
+    manutencao_planejada: {
+      preventivas_ativas: 2, preventivas_proximos_7_dias: 1, tpm_checklists: 2, tpm_anomalias: 1,
+      preventivas_vencidas: [{ plano: 'Limpeza das sondas', maquina: 'TEST-02', nome: 'Testador', venceu_em: '2026-08-13T15:00:00Z', dias_atraso: 2 }],
+      pecas_abaixo_minimo: [{ codigo: 'SONDA-ICT', nome: 'Sonda do ICT', estoque: 1, minimo: 5, unidade: 'UN' }],
+      tpm_anomalias_recentes: [{ quando: '2026-08-15T10:10:00Z', estacao: 'Teste Funcional', maquina: 'TEST-02', observacao: 'Pulseira aberta', chamado_id: 9 }],
+    },
+    reposicao: { itens_abertos: 1, pedidos_abertos: 1, unidades_pendentes: 40 },
     ...p,
   };
 }
@@ -162,6 +184,23 @@ describe('Dashboard', () => {
     const celulas = [...el.querySelectorAll('.matriz td[tabindex]')];
     expect(celulas.map((c) => c.firstChild!.textContent)).toEqual(['94%', '—']); // 1º turno com meta; 2º turno vazio
     expect(celulas[0].className).toContain('cel-atencao'); // 94,7% fica abaixo dos 95% do alvo
+    expect(el.textContent).toContain('1 de 1 combinação(ões) de dia, turno e modelo com meta vinda das OPs');
+    const op = el.querySelector('.tabela tbody tr')!.textContent!.replace(/\s+/g, ' ');
+    expect(op).toContain('OP-2026-0001');
+    expect(op).toContain('750/1.500');
+    expect(el.textContent).toContain('1 em aberto agora (1 em produção)');
+    expect(el.textContent).toContain('Tela sem imagem');
+  });
+
+  it('qualidade: bancada de reparo, MRB, ações 5W2H atrasadas e ocorrências por máquina', async () => {
+    const el = await abrirAba(AbaQualidade, painel());
+    const kpis = textoKpis(el);
+    expect(kpis.find((k) => k.startsWith('Reparos concluídos'))).toContain('tempo médio 30 min');
+    expect(kpis.find((k) => k.startsWith('Ações 5W2H'))).toContain('1 atrasada(s)');
+    expect(el.textContent).toContain('Componente defeituoso'); // causa com rótulo, não o código
+    expect(el.textContent).toContain('Scrap aprovado: 1');
+    expect(el.querySelector('.lista-atrasos')!.textContent).toContain('Trocar fornecedor do LCD');
+    expect(el.textContent).toContain('TEST-02 · Testador');
   });
 
   it('manutenção: aviso da máquina parada agora e MTTR/MTBF formatados', async () => {
@@ -171,6 +210,10 @@ describe('Dashboard', () => {
     expect(kpis[0]).toContain('91,2%');
     expect(kpis[1]).toContain('1 h 15 min');
     expect(kpis[2]).toContain('14 h 35 min');
+    expect(kpis.find((k) => k.startsWith('Preventivas vencidas'))).toContain('de 2 plano(s) ativo(s)');
+    expect(el.textContent).toContain('Limpeza das sondas');
+    expect(el.textContent).toContain('SONDA-ICT');
+    expect(el.querySelector('.lista-tpm')!.textContent).toContain('abriu OS #9');
   });
 
   it('materiais: estoque que não cobre o pedido aparece como Insuficiente', async () => {

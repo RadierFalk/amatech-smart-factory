@@ -473,6 +473,7 @@ class PermissoesRas(BaseModel):
 
 class OpcoesSaida(BaseModel):
     etapas: list[EtapaSaida]
+    turnos: list[dict] = []
     responsaveis: list[dict]
     status_solicitacao: list[StatusSolicitacao]
     limite_estoque_critico: int

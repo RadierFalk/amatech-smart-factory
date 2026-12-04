@@ -20,6 +20,7 @@ const ETAPAS = [
 function opcoes(p: Partial<PermissoesRas>): OpcoesRas {
   return {
     etapas: ETAPAS,
+    turnos: [{ id: 1, nome: '1º turno', hora_inicio: '06:00', hora_fim: '14:00' }],
     responsaveis: [{ id: 2, nome: 'João', matricula: 'OPE-0001' }, { id: 5, nome: 'Maria', matricula: 'QUA-0001' }],
     status_solicitacao: ['PENDENTE', 'PARCIAL', 'ATENDIDA', 'CANCELADA'],
     limite_estoque_critico: 50,

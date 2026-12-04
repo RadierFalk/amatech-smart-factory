@@ -147,6 +147,8 @@ export interface Responsavel {
 
 export interface OpcoesRas {
   etapas: Etapa[];
+  /** Turnos da fábrica (do Dashboard): a OP com data e turno vira a meta desse dia e turno. */
+  turnos: { id: number; nome: string; hora_inicio: string; hora_fim: string }[];
   responsaveis: Responsavel[];
   status_solicitacao: StatusSolicitacao[];
   limite_estoque_critico: number;

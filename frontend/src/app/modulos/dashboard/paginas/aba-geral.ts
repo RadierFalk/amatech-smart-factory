@@ -34,10 +34,11 @@ interface Alerta {
           [tom]="d.atendimento_meta.semaforo ? tom[d.atendimento_meta.semaforo] : 'neutro'" />
         <am-kpi rotulo="Lead time médio" [valor]="duracao(d.lead_time.minutos)" legenda="início → expedição" />
         <am-kpi rotulo="Índice de defeitos" [valor]="percentual(d.indice_defeitos.valor)"
-          [legenda]="numero(d.producao.reprovada) + ' reprovado(s)'"
+          [legenda]="numero(d.indice_defeitos.com_defeito) + ' notebook(s) com defeito'"
           [etiqueta]="d.indice_defeitos.semaforo ? rotulo[d.indice_defeitos.semaforo] : null"
           [tom]="d.indice_defeitos.semaforo ? tom[d.indice_defeitos.semaforo] : null" />
-        <am-kpi rotulo="Disponibilidade" [valor]="percentual(d.manutencao.disponibilidade)" legenda="das máquinas no turno"
+        <am-kpi rotulo="Disponibilidade das máquinas" [valor]="percentual(d.manutencao.disponibilidade)"
+          legenda="Manutenção · tempo de turno sem parada"
           [etiqueta]="d.paradas_em_andamento.length ? d.paradas_em_andamento.length + ' parada(s) agora' : null"
           [tom]="d.paradas_em_andamento.length ? 'critico' : null" />
         <am-kpi rotulo="Pendências de material" [valor]="numero(d.materiais.producoes_com_pendencia)" legenda="produções esperando material"
@@ -136,15 +137,19 @@ interface Alerta {
       @if (d.oee) {
         <section class="kpis" aria-label="Indicadores industriais PIM e PPB/SUFRAMA">
           <am-kpi rotulo="OEE Global" [valor]="percentual(d.oee.oee_pct)"
-            [legenda]="'Disp ' + percentual(d.oee.disponibilidade_pct) + ' × Perf ' + percentual(d.oee.performance_pct) + ' × Qual ' + percentual(d.oee.qualidade_pct)" />
+            [legenda]="'Disp. da linha ' + percentual(d.oee.disponibilidade_pct) + ' × Perf ' + percentual(d.oee.performance_pct) + ' × Qual ' + percentual(d.oee.qualidade_pct)" />
           @if (d.qualidade_pim; as qp) {
             <am-kpi rotulo="FPY (1ª Passagem)" [valor]="percentual(qp.fpy_pct)"
-              [legenda]="numero(qp.fpy_aprovadas) + '/' + numero(qp.unidades_avaliadas) + ' sem retrabalho'" />
+              [legenda]="numero(qp.fpy_aprovadas) + '/' + numero(qp.unidades_avaliadas) + ' aprovados de primeira'" />
             <am-kpi rotulo="Retrabalho vs Scrap" [valor]="percentual(qp.retrabalho_pct) + ' / ' + percentual(qp.scrap_pct)"
               [legenda]="numero(qp.em_reparo) + ' em reparo · ' + numero(qp.em_quarentena_mrb) + ' MRB'" />
           }
           @if (d.conformidade_ppb; as ppb) {
-            <am-kpi rotulo="Conformidade PPB/SUFRAMA" [valor]="percentual(ppb.rastreabilidade_completa_pct)"
+            <am-kpi rotulo="Rastreabilidade PPB" [valor]="percentual(ppb.rastreabilidade_completa_pct)"
+              [legenda]="ppb.unidades_expedidas
+                ? numero(ppb.unidades_conformes_ltai) + ' de ' + numero(ppb.unidades_expedidas) + ' expedidos com a lista de materiais e a origem fiscal completas'
+                : 'nenhum notebook expedido no período'" />
+            <am-kpi rotulo="Origem fiscal dos materiais" [valor]="numero(ppb.total_baixas) + ' un.'"
               [legenda]="'ZFM: ' + numero(ppb.ppb_zfm) + ' · NAC: ' + numero(ppb.nacional) + ' · IMP: ' + numero(ppb.importado)" />
           }
           @if (d.detalhamento_paradas; as dp) {
