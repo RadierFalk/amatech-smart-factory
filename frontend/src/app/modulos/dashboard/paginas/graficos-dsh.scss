@@ -34,6 +34,8 @@ li:hover .dica, li:focus-visible .dica { display: block; }
     &:hover .coluna, &:focus-visible .coluna { filter: brightness(0.85); } } }
 .coluna { width: min(34px, 70%); background: var(--grafico-1); border-radius: 4px 4px 0 0;
   &.parcial { background: repeating-linear-gradient(135deg, var(--grafico-1) 0 6px, var(--sinal-suave) 6px 9px); } }
+.valor-coluna { position: absolute; left: 50%; transform: translate(-50%, -4px); font-size: 12px; font-weight: 600;
+  white-space: nowrap; &.parcial { color: var(--sinal); } }
 .meta { position: absolute; left: 50%; transform: translate(-50%, 1px); width: min(50px, 90%); height: 2px; background: var(--tinta); }
 .hoje { position: absolute; top: -10px; left: 50%; transform: translateX(-50%); background: var(--sinal); color: var(--on-sinal);
   font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: var(--radius-sm); }

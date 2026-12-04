@@ -56,7 +56,10 @@ interface Alerta {
           </dl>
           <div class="minibarras" role="img" [attr.aria-label]="descricaoDias()">
             @for (b of miniDias(); track b.data) {
-              <span [class.parcial]="b.parcial" [style.height.%]="b.altura" [title]="b.titulo"></span>
+              <span class="mb" [title]="b.titulo">
+                <small [class.parcial]="b.parcial">{{ b.valor }}</small>
+                <i [class.parcial]="b.parcial" [style.height.%]="b.altura"></i>
+              </span>
             }
           </div>
           <p class="legenda">Produção por dia{{ estado.incluiHoje() ? ' · hoje é parcial' : '' }}</p>
@@ -194,9 +197,12 @@ interface Alerta {
     .mini { display: grid; grid-template-columns: repeat(auto-fit, minmax(72px, 1fr)); gap: var(--space-2) var(--space-3); margin: 0;
       dt { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--tinta-2); }
       dd { margin: 0; font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; } }
-    .minibarras { display: flex; align-items: flex-end; gap: 4px; height: 56px; border-bottom: 1px solid var(--linha-forte);
-      span { flex: 1; background: var(--grafico-1); border-radius: 2px 2px 0 0; min-height: 1px; }
-      .parcial { background: repeating-linear-gradient(135deg, var(--grafico-1) 0 4px, var(--sinal-suave) 4px 6px); } }
+    .minibarras { display: flex; align-items: flex-end; gap: 4px; height: 72px; border-bottom: 1px solid var(--linha-forte);
+      .mb { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: stretch; }
+      small { font-size: 11px; line-height: 14px; font-weight: 600; text-align: center; color: var(--tinta);
+        font-variant-numeric: tabular-nums; white-space: nowrap; &.parcial { color: var(--sinal); } }
+      i { display: block; background: var(--grafico-1); border-radius: 2px 2px 0 0; min-height: 1px; max-height: calc(100% - 14px); }
+      i.parcial { background: repeating-linear-gradient(135deg, var(--grafico-1) 0 4px, var(--sinal-suave) 4px 6px); } }
     .lista { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); font-size: 13px;
       li { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); } }
     .fundo { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: flex-start; }
@@ -230,7 +236,7 @@ export class AbaGeral {
     const dias = this.estado.dados()?.graficos.producao_por_dia ?? [];
     const max = Math.max(1, ...dias.map((d) => d.realizada));
     return dias.map((d, i) => ({
-      data: d.data, altura: (d.realizada / max) * 100, parcial: this.estado.incluiHoje() && i === dias.length - 1,
+      data: d.data, valor: numero(d.realizada), altura: (d.realizada / max) * 80, parcial: this.estado.incluiHoje() && i === dias.length - 1,
       titulo: `${diaMes(d.data)}: ${numero(d.realizada)}`,
     }));
   });

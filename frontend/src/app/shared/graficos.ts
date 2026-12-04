@@ -100,11 +100,14 @@ export class BarrasHorizontais {
         </table>
       } @else if (pontos().length) {
         <div class="area">
-          <span class="max legenda">{{ formatar()(maximo()) }}</span>
+          @if (!mostraValores()) { <span class="max legenda">{{ formatar()(maximo()) }}</span> }
           <ul class="colunas">
             @for (p of pontos(); track p.rotulo) {
               <li tabindex="0" [attr.aria-label]="p.rotulo + ': ' + formatar()(p.valor) + (p.detalhe ? ' · ' + p.detalhe : '')">
                 <span class="coluna" [class.parcial]="p.parcial" [style.height.%]="altura(p.valor)"></span>
+                @if (mostraValores()) {
+                  <span class="valor-coluna" [class.parcial]="p.parcial" [style.bottom.%]="altura(p.valor)" aria-hidden="true">{{ formatar()(p.valor) }}</span>
+                }
                 <span class="dica" role="tooltip">{{ p.rotulo }}<br />{{ formatar()(p.valor) }}{{ p.detalhe ? ' · ' + p.detalhe : '' }}</span>
               </li>
             }
@@ -129,6 +132,8 @@ export class ColunasTempo {
 
   protected readonly tabela = signal(false);
   protected readonly maximo = computed(() => Math.max(1, ...this.pontos().map((p) => p.valor)));
+  /** Número em cima de cada coluna enquanto cabe (até 14 colunas); com mais, fica o maior valor, a dica e a tabela. */
+  protected readonly mostraValores = computed(() => this.pontos().length <= 14);
 
   protected altura(valor: number): number {
     return valor > 0 ? Math.max(2, (valor / this.maximo()) * 100) : 0;
